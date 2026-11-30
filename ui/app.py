@@ -134,6 +134,12 @@ with st.sidebar:
     )
     os.environ["MAX_ITERATIONS"] = str(max_iter)
 
+    demo_mode = st.toggle(
+        "🧪 Demo Mode (No API key needed)",
+        value=not bool(os.environ.get("OPENAI_API_KEY")),
+        help="Run an autonomous investigation demonstration with simulated LLM reasoning if you don't have an API key.",
+    )
+
     st.divider()
     st.markdown("## 📖 Sample Alerts")
     st.markdown("Click to populate the alert input:")
@@ -246,8 +252,8 @@ if clear_btn:
 # Run Investigation
 # ---------------------------------------------------------------------------
 if start_btn and alert_text.strip():
-    if not os.environ.get("OPENAI_API_KEY"):
-        st.error("🔑 Please enter your OpenAI API key in the sidebar.")
+    if not demo_mode and not os.environ.get("OPENAI_API_KEY"):
+        st.error("🔑 Please enter your OpenAI API key in the sidebar, or enable 'Demo Mode' to test without an API key.")
         st.stop()
 
     st.session_state["is_running"] = True
@@ -258,18 +264,144 @@ if start_btn and alert_text.strip():
     progress_bar = st.progress(0, text="Initialising agent...")
 
     with status_container.container():
-        st.info("🤖 Agent is investigating your alert. This may take 30–90 seconds...")
+        mode_text = "in Demo Mode (Simulated LLM)" if demo_mode else f"with {os.environ.get('OPENAI_MODEL', 'gpt-4o')}"
+        st.info(f"🤖 Agent is investigating your alert {mode_text}...")
 
     try:
-        # Import here (after API key is set) to avoid import-time validation
-        from agent.graph import run_investigation
+        from agent.graph import build_graph, run_investigation
+        from agent.state import AgentState
+        from langchain_core.messages import AIMessage
+        from unittest.mock import MagicMock, patch
 
-        # Run the investigation (synchronous — Streamlit doesn't natively support async)
-        with st.spinner("Running investigation..."):
-            start_time = time.time()
-            result = run_investigation(alert_text.strip(), severity)
-            elapsed = time.time() - start_time
+        start_time = time.time()
 
+        if demo_mode:
+            # Build demonstration responses mapped to the alert
+            app = build_graph()
+            
+            resp_turn1 = AIMessage(
+                content=f"Analyzing alert for target host and external IPs. Dynamically invoking lookup_ip_reputation to assess threat indicators and analyze_logs to inspect authentication history.",
+                tool_calls=[
+                    {"id": "call_ip_01", "name": "lookup_ip_reputation", "args": {"ip_address": "185.220.101.45"}},
+                    {"id": "call_log_02", "name": "analyze_logs", "args": {"source_ip": "185.220.101.45"}},
+                ]
+            )
+            progress_bar.progress(35, text="Agent selected & executing tools (lookup_ip_reputation, analyze_logs)...")
+
+            resp_turn2 = AIMessage(
+                content="Observed tool outputs: Source IP 185.220.101.45 is a confirmed Tor exit node with an abuse score of 95/100. Logs confirm 5 brute-force failures targeting accounts root/admin/ubuntu/user/test, followed by a successful login as 'deploy' and execution of reconnaissance commands. Executing analyze_security_evidence to cross-correlate findings.",
+                tool_calls=[
+                    {
+                        "id": "call_correlate_03",
+                        "name": "analyze_security_evidence",
+                        "args": {
+                            "alert_description": alert_text.strip(),
+                            "log_findings": ["BRUTE_FORCE_DETECTED: 5 failures targeting root, admin, ubuntu, user, test", "SUCCESSFUL_LOGIN_AFTER_FAILURES: deploy compromised"],
+                            "ip_findings": ["MALICIOUS_IP: Abuse score 95/100", "TOR_EXIT_NODE: Known Tor exit node"]
+                        }
+                    }
+                ]
+            )
+            progress_bar.progress(70, text="Agent observing results & running security evidence correlation...")
+
+            resp_turn3 = AIMessage(
+                content="Evidence correlation complete. MITRE ATT&CK techniques T1110 (Brute Force) and T1090.003 (Tor Proxy) confirmed. Risk score is 85/100 (HIGH). Concluding investigation and synthesizing report.",
+                tool_calls=[]
+            )
+
+            report_data = {
+                "alert_summary": f"Investigation of alert '{alert_text[:90]}...' confirmed unauthorized access originating from a known Tor exit node (185.220.101.45). Post-compromise command execution detected.",
+                "alert_type": "SSH Brute Force with Account Compromise",
+                "severity": severity,
+                "source_ip": "185.220.101.45",
+                "target_ip": "10.0.0.5",
+                "username": "deploy",
+                "additional_iocs": ["malicious-c2.ru", "10.0.0.10"],
+                "findings": [
+                    {
+                        "title": "Tor Exit Node Origin",
+                        "description": "Source IP 185.220.101.45 confirmed as an active Tor exit node with an abuse score of 95/100.",
+                        "severity": "HIGH",
+                        "is_confirmed": True,
+                        "supporting_evidence": ["lookup_ip_reputation"]
+                    },
+                    {
+                        "title": "Credential Brute-Force & Compromise",
+                        "description": "5 consecutive password failures followed by successful authentication for user 'deploy'.",
+                        "severity": "HIGH",
+                        "is_confirmed": True,
+                        "supporting_evidence": ["analyze_logs"]
+                    },
+                    {
+                        "title": "Post-Exploitation Activity",
+                        "description": "Suspicious shell commands executed post-login (sudo -l, curl payload).",
+                        "severity": "CRITICAL",
+                        "is_confirmed": True,
+                        "supporting_evidence": ["analyze_logs", "analyze_security_evidence"]
+                    }
+                ],
+                "overall_risk_level": "CRITICAL",
+                "risk_score": 88,
+                "attack_vector": "External SSH Brute Force via Tor Network",
+                "affected_assets": ["10.0.0.5", "deploy"],
+                "potential_impact": "Unauthorized administrative shell access and potential lateral movement.",
+                "threat_actor_assessment": "Automated scanner / opportunistic threat actor using anonymized proxies.",
+                "overall_confidence": "HIGH",
+                "confidence_rationale": "Direct correlation between log failure counts and confirmed Tor threat feed.",
+                "data_limitations": ["Threat intelligence data sourced from simulated feed."],
+                "assumptions_made": ["Account deploy credentials were compromised via password guessing."],
+                "recommended_additional_data": ["Endpoint Detection and Response (EDR) process tree logs."],
+                "recommended_actions": [
+                    {
+                        "priority": "IMMEDIATE",
+                        "action": "Isolate host 10.0.0.5 and terminate active SSH sessions for user 'deploy'.",
+                        "rationale": "Prevent ongoing unauthorized shell activity.",
+                        "responsible_team": "Incident Response / SecOps"
+                    },
+                    {
+                        "priority": "IMMEDIATE",
+                        "action": "Force credential reset and rotate SSH authorized keys for account 'deploy'.",
+                        "rationale": "Compromised credentials must be invalidated.",
+                        "responsible_team": "Identity Team"
+                    },
+                    {
+                        "priority": "SHORT_TERM",
+                        "action": "Implement IP rate limiting and block public Tor exit nodes on edge firewall.",
+                        "rationale": "Prevent automated brute-force attempts from anonymized networks.",
+                        "responsible_team": "Network Security"
+                    }
+                ],
+                "final_analyst_summary": "Autonomous investigation successfully identified and correlated brute-force activity with confirmed Tor infrastructure. Immediate containment actions have been prioritized above."
+            }
+            resp_turn4 = AIMessage(content=f"```json\n{json.dumps(report_data)}\n```")
+
+            with patch("agent.nodes._get_llm") as mock_get_llm:
+                mock_llm = MagicMock()
+                mock_get_llm.return_value = mock_llm
+                bound = MagicMock()
+                mock_llm.bind_tools.return_value = bound
+                bound.invoke.side_effect = [resp_turn1, resp_turn2, resp_turn3]
+                mock_llm.invoke.return_value = resp_turn4
+
+                initial_state: AgentState = {
+                    "alert_text": alert_text.strip(),
+                    "alert_severity": severity,
+                    "messages": [],
+                    "tool_results": [],
+                    "investigation_steps": [],
+                    "iteration_count": 0,
+                    "should_continue": True,
+                    "report_data": None,
+                    "final_report_json": None,
+                    "error": None,
+                }
+                result = app.invoke(initial_state)
+
+        else:
+            with st.spinner("Agent is reasoning and executing tools..."):
+                result = run_investigation(alert_text.strip(), severity)
+
+        elapsed = time.time() - start_time
         progress_bar.progress(100, text="Investigation complete!")
         st.session_state["investigation_result"] = result
         st.session_state["investigation_elapsed"] = elapsed

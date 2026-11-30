@@ -14,6 +14,9 @@ import sys
 # Ensure project root is in sys.path
 sys.path.insert(0, os.path.dirname(__file__))
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 import config
 from agent.graph import run_investigation
 
