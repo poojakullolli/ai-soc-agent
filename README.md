@@ -23,7 +23,7 @@ Built with **Python 3.12**, **LangGraph** (`StateGraph`), **OpenAI API** (`gpt-4
   - [Mode A: Streamlit Interactive Web Interface](#mode-a-streamlit-interactive-web-interface)
   - [Mode B: Terminal CLI Runner](#mode-b-terminal-cli-runner)
   - [Mode C: Multi-Scenario Walkthrough Runner](#mode-c-multi-scenario-walkthrough-runner)
-- [Test Suite (82 Passing Tests)](#-test-suite-82-passing-tests)
+- [Test Suite (93 Passing Tests)](#-test-suite-93-passing-tests)
 - [Deliverables & Documentation Index](#-deliverables--documentation-index)
 - [Safety & Ethics Policy](#-safety--ethics-policy)
 
@@ -43,7 +43,7 @@ Built with **Python 3.12**, **LangGraph** (`StateGraph`), **OpenAI API** (`gpt-4
 | **Architecture Diagram (Mermaid)** | `docs/architecture_diagram.md` | ✅ **Complete** | State machine, sequence diagrams, and rendering guides |
 | **Three Real-World Run Transcripts** | `transcripts/` | ✅ **Complete** | Transcripts for SSH Brute Force, Phishing, and Tool Failure Simulation & Recovery |
 | **1-Page Design Write-Up** | `DESIGN_WRITEUP.md` | ✅ **Complete** | Concise 1-page write-up covering architecture, decomposition, orchestration, and trade-offs |
-| **Rigorous Automated Test Suite** | `tests/` | ✅ **Complete** | **82 passing unit & integration tests** across 5 test suites |
+| **Rigorous Automated Test Suite** | `tests/` | ✅ **Complete** | **93 passing unit & integration tests** across 5 test suites |
 
 ---
 
@@ -288,12 +288,16 @@ python demo_investigation.py `
 
 ---
 
-## 🧪 Test Suite (82 Passing Tests)
+## 🧪 Test Suite (93 Passing Tests)
 
 The repository includes a comprehensive, automated test suite covering all modules:
 
 ```powershell
-pytest tests/ -v
+# Windows (PowerShell with venv)
+.\venv\Scripts\python.exe -m pytest tests/ -v
+
+# Linux / macOS
+python -m pytest tests/ -v
 ```
 
 ### Test Breakdown
@@ -304,7 +308,7 @@ pytest tests/ -v
 - `tests/test_agent.py`: Agent state schemas, system prompts, routing logic.
 - `tests/test_tools.py`: Unit tests for log analysis, IP reputation, domain investigation, and MITRE correlation.
 
-**Latest Test Run Result:** `82 passed in 4.73s` (100% passing).
+**Latest Test Run Result:** `93 passed in 5.62s` (100% passing). Zero warnings — `pytest.ini` configures `asyncio_mode = strict`.
 
 ---
 

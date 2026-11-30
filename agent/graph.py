@@ -30,7 +30,7 @@ Safety guard: if iteration_count >= MAX_ITERATIONS, force-route to generate_repo
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import Literal, Optional
 
 from langgraph.graph import END, StateGraph
 
