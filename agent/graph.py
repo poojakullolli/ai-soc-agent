@@ -209,6 +209,7 @@ def run_investigation(
         "simulation_config": simulation_config,
         "report_data": None,
         "final_report_json": None,
+        "final_report_markdown": None,
         "error": None,
     }
 

@@ -33,6 +33,22 @@ def main():
     parser.add_argument("--goal", "-g", type=str, default="", help="Natural language investigation goal for autonomous decomposition")
     parser.add_argument("--severity", "-s", type=str, default="HIGH", choices=["LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"])
     parser.add_argument("--json", action="store_true", help="Output only the final JSON report")
+    parser.add_argument("--markdown", "-m", action="store_true", help="Output only the final Markdown report")
+    parser.add_argument("--simulate-failure", action="store_true", help="Simulate a tool failure (Xiarch assessment mode)")
+    parser.add_argument(
+        "--fail-tool",
+        type=str,
+        default="lookup_ip_reputation",
+        choices=["lookup_ip_reputation", "analyze_logs", "investigate_domain", "analyze_security_evidence"],
+        help="Tool to fail when simulation is enabled",
+    )
+    parser.add_argument(
+        "--failure-type",
+        type=str,
+        default="TIMEOUT",
+        choices=["TIMEOUT", "RATE_LIMIT", "SERVICE_UNAVAILABLE", "INVALID_RESPONSE"],
+        help="Type of simulated failure to inject",
+    )
     args = parser.parse_args()
 
     alert_text = args.alert.strip() or DEFAULT_SAMPLE_ALERT
@@ -46,6 +62,12 @@ def main():
         print("  export OPENAI_API_KEY='sk-...' (Linux/macOS)")
         sys.exit(1)
 
+    sim_config = {
+        "fail_tool": args.fail_tool,
+        "failure_type": args.failure_type,
+        "trigger_count": 1,
+    } if args.simulate_failure else None
+
     print("=" * 70)
     print("  AI SOC Alert Investigation Agent — Autonomous Run")
     print("=" * 70)
@@ -53,12 +75,19 @@ def main():
     print(f"Severity    : {severity}")
     if goal:
         print(f"Goal        : {goal}")
+    if sim_config:
+        print(f"Simulation  : INJECTING {sim_config['failure_type']} on '{sim_config['fail_tool']}'")
     print(f"Alert Text  :\n{alert_text}\n")
     print("=" * 70)
     print("Starting Autonomous Investigation...\n")
 
     try:
-        final_state = run_investigation(alert_text, severity, investigation_goal=goal)
+        final_state = run_investigation(
+            alert_text,
+            severity,
+            investigation_goal=goal,
+            simulation_config=sim_config,
+        )
     except Exception as exc:
         print(f"\n[ERROR] Investigation failed: {exc}")
         sys.exit(1)
@@ -67,6 +96,12 @@ def main():
     if args.json:
         print(final_state.get("final_report_json", "{}"))
         return
+
+    # If user requested only Markdown
+    if args.markdown:
+        print(final_state.get("final_report_markdown", ""))
+        return
+
 
     # Print Autonomous Investigation Plan
     plan = final_state.get("investigation_plan")
@@ -98,12 +133,34 @@ def main():
         action = s.get("action_type", "")
         num = s.get("step_number", "")
         desc = s.get("description", "")
+        icon = {
+            "PLANNING": "🎯",
+            "TOOL_CALL": "🔧",
+            "TOOL_FAILURE": "⚠️",
+            "FAILURE_RECOVERY": "🛡️",
+            "LLM_REASONING": "🧠",
+            "DECISION": "⚖️",
+            "REPORT": "📋",
+        }.get(action, "•")
+
         if action == "PLANNING":
-            print(f"\n[Step {num}] [🎯 PLANNING] Autonomous Goal Decomposition")
+            print(f"\n[Step {num}] [{icon} PLANNING] Autonomous Goal Decomposition")
             print(f"  Action      : {desc}")
             print(f"  Summary     : {s.get('tool_output_summary')}")
+        elif action == "TOOL_FAILURE":
+            print(f"\n[Step {num}] [{icon} TOOL_FAILURE] Simulated Tool Disruption Injected")
+            print(f"  Disruption  : {desc}")
+            if s.get("tool_name"):
+                print(f"  Failed Tool : {s.get('tool_name')}")
+            if s.get("tool_output_summary"):
+                print(f"  Error Detail: {s.get('tool_output_summary')}")
+        elif action == "FAILURE_RECOVERY":
+            print(f"\n[Step {num}] [{icon} FAILURE_RECOVERY] Autonomous Agent Recovery")
+            print(f"  Resolution  : {desc}")
+            if s.get("reasoning"):
+                print(f"  Strategy    : {s.get('reasoning')}")
         else:
-            print(f"\n[Step {num}] [{action}]")
+            print(f"\n[Step {num}] [{icon} {action}]")
             print(f"  Description : {desc}")
             if s.get("tool_name"):
                 print(f"  Tool        : {s.get('tool_name')}")
@@ -112,6 +169,20 @@ def main():
                 print(f"  Output      : {s.get('tool_output_summary')}")
             if s.get("reasoning"):
                 print(f"  Reasoning   : {s.get('reasoning')[:300]}...")
+
+    # Print tool failure audit if any
+    failures = final_state.get("tool_failure_events", [])
+    if failures:
+        print("\n" + "=" * 70)
+        print(f"  🛠️ Tool Failure Simulation & Autonomous Recovery Audit ({len(failures)} Event(s))")
+        print("=" * 70)
+        for idx, fe in enumerate(failures, 1):
+            stat = fe.get("recovery_status", "UNKNOWN")
+            strat = fe.get("recovery_strategy", "N/A")
+            print(f"\n[DISRUPTION #{idx}] Tool: '{fe.get('tool_name')}' ({fe.get('failure_type')}) -> [{stat}] via {strat}")
+            print(f"  Simulated Error  : {fe.get('error_message')}")
+            print(f"  Recovery Strategy: {strat}")
+            print(f"  Recovery Action  : {fe.get('recovery_action') or fe.get('recovery_details')}")
 
     # Print tool results
     tool_results = final_state.get("tool_results", [])

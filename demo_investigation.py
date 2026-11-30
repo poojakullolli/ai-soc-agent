@@ -461,11 +461,28 @@ SCENARIOS = {
 }
 
 
-def run_scenario(scenario_key: str):
+def run_scenario(
+    scenario_key: str,
+    simulate_failure: bool = False,
+    fail_tool: str = "",
+    failure_type: str = "TIMEOUT",
+    show_markdown: bool = False,
+):
     data = SCENARIOS.get(scenario_key)
     if not data:
         print(f"[ERROR] Unknown scenario '{scenario_key}'. Choose from: {list(SCENARIOS.keys())}")
         sys.exit(1)
+
+    # Determine tool to fail if failure simulation is enabled
+    target_fail_tool = fail_tool.strip() if fail_tool.strip() else (
+        data["turn1_tools"][0]["name"] if data["turn1_tools"] else "lookup_ip_reputation"
+    )
+
+    sim_config = {
+        "fail_tool": target_fail_tool,
+        "failure_type": failure_type,
+        "trigger_count": 1,
+    } if simulate_failure else None
 
     print("=" * 80)
     print(f"      AI SOC AGENT -- REAL-WORLD INVESTIGATION DEMONSTRATION")
@@ -474,6 +491,8 @@ def run_scenario(scenario_key: str):
     print(f"\n[ALERT INGESTED]")
     print(f"Severity    : {data['severity']}")
     print(f"Goal        : {data['goal']}")
+    if sim_config:
+        print(f"Simulation  : INJECTING {sim_config['failure_type']} on '{sim_config['fail_tool']}'")
     print(f"Alert Text  :\n{data['alert']}\n")
     print("-" * 80)
 
@@ -483,15 +502,53 @@ def run_scenario(scenario_key: str):
     if has_real_key:
         print("[MODE] Running live against OpenAI API (%s)" % config.OPENAI_MODEL)
         from agent.graph import run_investigation
-        final_state = run_investigation(data["alert"], data["severity"], investigation_goal=data["goal"])
+        final_state = run_investigation(
+            data["alert"],
+            data["severity"],
+            investigation_goal=data["goal"],
+            simulation_config=sim_config,
+        )
     else:
         print("[MODE] Autonomous Multi-Turn Simulation Mode (Reproducing GPT-4o Reasoning)")
         app = build_graph()
 
         resp_plan = AIMessage(content=f"```json\n{json.dumps(data['plan'])}\n```")
-        resp_turn1 = AIMessage(content=data["turn1_reasoning"], tool_calls=data["turn1_tools"])
-        resp_turn2 = AIMessage(content=data["turn2_reasoning"], tool_calls=data["turn2_tools"])
-        resp_turn3 = AIMessage(content=data["turn3_reasoning"], tool_calls=[])
+
+        if simulate_failure:
+            resp_turn1 = AIMessage(
+                content=f"Initial alert analysis: Executing reconnaissance via tool '{target_fail_tool}'.",
+                tool_calls=[{
+                    "id": "call_fail_01",
+                    "name": target_fail_tool,
+                    "args": data["turn1_tools"][0]["args"] if data["turn1_tools"] else {"ip_address": "185.220.101.45"},
+                }],
+            )
+            alt_tool = "analyze_logs" if target_fail_tool != "analyze_logs" else "analyze_security_evidence"
+            resp_turn2 = AIMessage(
+                content=(
+                    f"Observed SIMULATED_TEST_FAILURE ({failure_type}) on '{target_fail_tool}'. "
+                    f"Formulating autonomous recovery strategy: dynamically pivoting to alternative tool '{alt_tool}' "
+                    f"to collect security telemetry and preserve investigation continuity."
+                ),
+                tool_calls=[{
+                    "id": "call_recover_02",
+                    "name": alt_tool,
+                    "args": {"source_ip": "185.220.101.45" if "ip" in alt_tool else "10.0.0.5"},
+                }],
+            )
+            resp_turn3 = AIMessage(
+                content=(
+                    "Alternative telemetry retrieved and verified. MITRE ATT&CK techniques correlated. "
+                    "Investigation objectives fulfilled despite upstream tool disruption. Concluding tool calling."
+                ),
+                tool_calls=[],
+            )
+            bound_turns = [resp_turn1, resp_turn2, resp_turn3]
+        else:
+            resp_turn1 = AIMessage(content=data["turn1_reasoning"], tool_calls=data["turn1_tools"])
+            resp_turn2 = AIMessage(content=data["turn2_reasoning"], tool_calls=data["turn2_tools"])
+            resp_turn3 = AIMessage(content=data["turn3_reasoning"], tool_calls=[])
+            bound_turns = [resp_turn1, resp_turn2, resp_turn3]
         
         # Inject goal and plan into final report data
         report_data = dict(data["report"])
@@ -505,7 +562,7 @@ def run_scenario(scenario_key: str):
             bound = MagicMock()
             mock_llm.bind_tools.return_value = bound
 
-            bound.invoke.side_effect = [resp_turn1, resp_turn2, resp_turn3]
+            bound.invoke.side_effect = bound_turns
             mock_llm.invoke.side_effect = [resp_plan, resp_turn4]
 
             initial_state: AgentState = {
@@ -519,12 +576,14 @@ def run_scenario(scenario_key: str):
                 "iteration_count": 0,
                 "should_continue": True,
                 "tool_failure_events": [],
-                "simulation_config": None,
+                "simulation_config": sim_config,
                 "report_data": None,
                 "final_report_json": None,
+                "final_report_markdown": None,
                 "error": None,
             }
             final_state = app.invoke(initial_state)
+
 
     # Display Autonomous Investigation Plan
     plan = final_state.get("investigation_plan")
@@ -556,12 +615,34 @@ def run_scenario(scenario_key: str):
         num = step.get("step_number")
         act = step.get("action_type")
         desc = step.get("description")
+        icon = {
+            "PLANNING": "🎯",
+            "TOOL_CALL": "🔧",
+            "TOOL_FAILURE": "⚠️",
+            "FAILURE_RECOVERY": "🛡️",
+            "LLM_REASONING": "🧠",
+            "DECISION": "⚖️",
+            "REPORT": "📋",
+        }.get(act, "•")
+
         if act == "PLANNING":
-            print(f"\n[Step {num}] [🎯 PLANNING] Autonomous Goal Decomposition")
+            print(f"\n[Step {num}] [{icon} PLANNING] Autonomous Goal Decomposition")
             print(f"  Action   : {desc}")
             print(f"  Summary  : {step.get('tool_output_summary')}")
+        elif act == "TOOL_FAILURE":
+            print(f"\n[Step {num}] [{icon} TOOL_FAILURE] Simulated Tool Disruption Injected")
+            print(f"  Disruption  : {desc}")
+            if step.get("tool_name"):
+                print(f"  Failed Tool : {step.get('tool_name')}")
+            if step.get("tool_output_summary"):
+                print(f"  Error Detail: {step.get('tool_output_summary')}")
+        elif act == "FAILURE_RECOVERY":
+            print(f"\n[Step {num}] [{icon} FAILURE_RECOVERY] Autonomous Agent Recovery")
+            print(f"  Resolution  : {desc}")
+            if step.get("reasoning"):
+                print(f"  Strategy    : {step.get('reasoning')}")
         else:
-            print(f"\n[Step {num}] [{act}]")
+            print(f"\n[Step {num}] [{icon} {act}]")
             print(f"  Action   : {desc}")
             if step.get("tool_name"):
                 print(f"  Tool     : {step.get('tool_name')}")
@@ -569,6 +650,20 @@ def run_scenario(scenario_key: str):
                 print(f"  Result   : {step.get('tool_output_summary')}")
             if step.get("reasoning"):
                 print(f"  Reasoning: {step.get('reasoning')[:300]}...")
+
+    # Display Failure Simulation & Recovery Audit
+    failure_events = final_state.get("tool_failure_events", [])
+    if failure_events:
+        print("\n" + "=" * 80)
+        print(f"  [FAILURE AUDIT] SIMULATED TOOL DISRUPTIONS & AUTONOMOUS RECOVERIES ({len(failure_events)} Event(s))")
+        print("=" * 80)
+        for idx, fe in enumerate(failure_events, 1):
+            stat = fe.get("recovery_status", "UNKNOWN")
+            strat = fe.get("recovery_strategy", "N/A")
+            print(f"\nDisruption #{idx}: Tool '{fe.get('tool_name')}' [{fe.get('failure_type')}] -> [{stat}] via {strat}")
+            print(f"  Error Injected    : {fe.get('error_message')}")
+            print(f"  Recovery Strategy : {strat}")
+            print(f"  Recovery Action   : {fe.get('recovery_action') or fe.get('recovery_details')}")
 
     # Display tools
     print("\n" + "=" * 80)
@@ -601,6 +696,11 @@ def run_scenario(scenario_key: str):
             print(f"  Hypothesis : {plan_obj.get('primary_hypothesis')}")
             for sg in plan_obj.get("sub_goals", []):
                 print(f"    - [{sg.get('id')}] {sg.get('description')} (Tool: {sg.get('target_tool')})")
+
+    if failure_events:
+        print(f"\n[0.5. TOOL FAILURE SIMULATION & AUTONOMOUS RECOVERY AUDIT]")
+        for fe in failure_events:
+            print(f"  - Tool '{fe.get('tool_name')}' suffered {fe.get('failure_type')}: Recovered via {fe.get('recovery_strategy')}")
 
     print(f"\n[1. ALERT SUMMARY]\n{report.get('alert_summary')}")
 
@@ -642,12 +742,49 @@ def run_scenario(scenario_key: str):
         print(f"    Rationale: {a.get('rationale')} (Assignee: {a.get('responsible_team')})")
 
     print(f"\n[9. FINAL ANALYST SUMMARY]\n{report.get('final_analyst_summary')}")
+
+    if show_markdown:
+        print("\n" + "=" * 80)
+        print("  [MARKDOWN REPORT] EXPORTED INVESTIGATION REPORT")
+        print("=" * 80)
+        md_text = final_state.get("final_report_markdown")
+        if not md_text:
+            try:
+                from models.report import InvestigationReport
+                md_text = InvestigationReport(**report).export_markdown()
+            except Exception:
+                md_text = ""
+        print(md_text)
+
     print("=" * 80)
     print(f"\n[OK] Real-world scenario '{scenario_key}' investigation completed successfully!\n")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="AI SOC Alert Investigation Agent Demo")
     parser.add_argument("--scenario", "-s", default="phishing", choices=["phishing", "c2_malware", "ssh_brute_force"])
+    parser.add_argument("--simulate-failure", action="store_true", help="Simulate a tool failure (Xiarch assessment mode)")
+    parser.add_argument(
+        "--fail-tool",
+        type=str,
+        default="",
+        help="Tool name to fail during simulation (default: first tool of scenario)",
+    )
+    parser.add_argument(
+        "--failure-type",
+        type=str,
+        default="TIMEOUT",
+        choices=["TIMEOUT", "RATE_LIMIT", "SERVICE_UNAVAILABLE", "INVALID_RESPONSE"],
+        help="Type of simulated failure to inject",
+    )
+    parser.add_argument("--markdown", "-m", action="store_true", help="Output exported Markdown report")
     args = parser.parse_args()
-    run_scenario(args.scenario)
+
+    run_scenario(
+        args.scenario,
+        simulate_failure=args.simulate_failure,
+        fail_tool=args.fail_tool,
+        failure_type=args.failure_type,
+        show_markdown=args.markdown,
+    )
+

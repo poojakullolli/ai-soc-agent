@@ -78,6 +78,8 @@ st.markdown("""
     .step-reason { border-left-color: #0f3460; }
     .step-report { border-left-color: #44cc44; }
     .step-plan   { border-left-color: #805ad5; background: #faf5ff; }
+    .step-fail   { border-left-color: #e53e3e; background: #fff5f5; }
+    .step-recover{ border-left-color: #319795; background: #e6fffa; }
 
     /* Plan container and badges */
     .plan-box {
@@ -160,6 +162,29 @@ with st.sidebar:
         value=not bool(os.environ.get("OPENAI_API_KEY")),
         help="Run an autonomous investigation demonstration with simulated LLM reasoning if you don't have an API key.",
     )
+
+    st.divider()
+    st.markdown("## 🛠️ Failure Simulation")
+    simulate_failure = st.toggle(
+        "Simulate Tool Failure (Xiarch Test)",
+        value=False,
+        help="Inject a simulated tool execution failure (timeout, rate limit) to test the agent's autonomous recovery and dynamic re-planning.",
+    )
+    sim_fail_tool = "lookup_ip_reputation"
+    sim_fail_type = "TIMEOUT"
+    if simulate_failure:
+        sim_fail_tool = st.selectbox(
+            "Tool to Fail",
+            options=["lookup_ip_reputation", "analyze_logs", "investigate_domain", "analyze_security_evidence"],
+            index=0,
+            help="Select which tool will experience a simulated failure.",
+        )
+        sim_fail_type = st.selectbox(
+            "Failure Type",
+            options=["TIMEOUT", "RATE_LIMIT", "SERVICE_UNAVAILABLE", "INVALID_RESPONSE"],
+            index=0,
+            help="The simulated failure mode to inject.",
+        )
 
     st.divider()
     st.markdown("## 📖 Sample Alerts")
@@ -442,6 +467,42 @@ if start_btn and alert_text.strip():
                 ],
                 "final_analyst_summary": "Autonomous investigation successfully identified and correlated brute-force activity with confirmed Tor infrastructure. Immediate containment actions have been prioritized above."
             }
+            sim_config = {
+                "fail_tool": sim_fail_tool,
+                "failure_type": sim_fail_type,
+                "trigger_count": 1,
+            } if simulate_failure else None
+
+            if simulate_failure:
+                resp_turn1 = AIMessage(
+                    content=f"Initial alert analysis: Attempting threat reputation lookup for source IP 185.220.101.45 using '{sim_fail_tool}'.",
+                    tool_calls=[{"id": "call_fail_01", "name": sim_fail_tool, "args": {"ip_address": "185.220.101.45" if "ip" in sim_fail_tool else "phishing-bank-secure.xyz" if "domain" in sim_fail_tool else "10.0.0.5"}}],
+                )
+                resp_turn2 = AIMessage(
+                    content=f"Observed SIMULATED_TEST_FAILURE ({sim_fail_type}) on '{sim_fail_tool}'. Formulating autonomous recovery strategy: dynamically pivoting to alternative tool 'analyze_logs' to inspect authentication failure patterns and host command execution history.",
+                    tool_calls=[{"id": "call_log_02", "name": "analyze_logs", "args": {"source_ip": "185.220.101.45", "target_host": "10.0.0.5"}}],
+                )
+                resp_turn3 = AIMessage(
+                    content="Logs confirm 5 brute-force failures followed by compromise of user 'deploy'. Executing analyze_security_evidence to synthesize attack chain.",
+                    tool_calls=[
+                        {
+                            "id": "call_correlate_03",
+                            "name": "analyze_security_evidence",
+                            "args": {
+                                "alert_description": alert_text.strip(),
+                                "log_findings": ["BRUTE_FORCE_DETECTED: 5 failures targeting root, deploy compromised"],
+                            }
+                        }
+                    ],
+                )
+                resp_turn4_done = AIMessage(
+                    content="Evidence correlation complete. MITRE ATT&CK techniques T1110 (Brute Force) confirmed. Autonomous recovery succeeded. Concluding investigation.",
+                    tool_calls=[],
+                )
+                bound_turns = [resp_turn1, resp_turn2, resp_turn3, resp_turn4_done]
+            else:
+                bound_turns = [resp_turn1, resp_turn2, resp_turn3]
+
             resp_turn4 = AIMessage(content=f"```json\n{json.dumps(report_data)}\n```")
 
             with patch("agent.nodes._get_llm") as mock_get_llm:
@@ -449,7 +510,7 @@ if start_btn and alert_text.strip():
                 mock_get_llm.return_value = mock_llm
                 bound = MagicMock()
                 mock_llm.bind_tools.return_value = bound
-                bound.invoke.side_effect = [resp_turn1, resp_turn2, resp_turn3]
+                bound.invoke.side_effect = bound_turns
                 mock_llm.invoke.side_effect = [resp_plan, resp_turn4]
 
                 initial_state: AgentState = {
@@ -463,19 +524,27 @@ if start_btn and alert_text.strip():
                     "iteration_count": 0,
                     "should_continue": True,
                     "tool_failure_events": [],
-                    "simulation_config": None,
+                    "simulation_config": sim_config,
                     "report_data": None,
                     "final_report_json": None,
+                    "final_report_markdown": None,
                     "error": None,
                 }
                 result = app.invoke(initial_state)
 
         else:
+            sim_config = {
+                "fail_tool": sim_fail_tool,
+                "failure_type": sim_fail_type,
+                "trigger_count": 1,
+            } if simulate_failure else None
+
             with st.spinner("Agent is reasoning and executing tools..."):
                 result = run_investigation(
                     alert_text.strip(),
                     severity,
-                    investigation_goal=investigation_goal.strip()
+                    investigation_goal=investigation_goal.strip(),
+                    simulation_config=sim_config,
                 )
 
         elapsed = time.time() - start_time
@@ -575,6 +644,30 @@ if result:
                     tools_html = " ".join([f"<span style='background:#e9d8fd; color:#44337a; font-weight:600; padding:2px 8px; border-radius:12px; font-size:0.75rem; margin:2px;'>🔧 {t}</span>" for t in antic_tools])
                     st.markdown(tools_html, unsafe_allow_html=True)
 
+    # ── Tool Failure & Autonomous Recovery Audit ────────────────────────
+    failure_events = result.get("tool_failure_events", [])
+    if failure_events:
+        with st.container():
+            st.markdown("### 🛠️ Failure Simulation & Autonomous Recovery Audit")
+            for fe in failure_events:
+                strat = fe.get("recovery_strategy", "GRACEFUL_DEGRADATION")
+                status = fe.get("recovery_status", "RECOVERED")
+                st.markdown(
+                    f"<div style='border:1px solid #fed7d7; border-left:5px solid #e53e3e; background:#fff5f5; border-radius:8px; padding:0.9rem 1.1rem; margin:0.8rem 0;'>"
+                    f"<div style='font-weight:bold; color:#9b2c2c; font-size:0.95rem;'>"
+                    f"⚠️ Injected Failure: <code>{fe.get('event_id', 'FAIL')}</code> — Tool: <code>{fe.get('tool_name')}</code> [{fe.get('failure_type')}]"
+                    f"</div>"
+                    f"<div style='font-size:0.85rem; color:#742a2a; margin:0.3rem 0; font-family:monospace;'>"
+                    f"{fe.get('error_message')}"
+                    f"</div>"
+                    f"<div style='margin-top:0.5rem; padding-top:0.5rem; border-top:1px dashed #feb2b2; font-size:0.9rem; color:#22543d;'>"
+                    f"<strong>🛡️ Autonomous Agent Recovery [{strat}]:</strong> {fe.get('recovery_action')} "
+                    f"<span style='background:#c6f6d5; color:#22543d; font-size:0.75rem; font-weight:bold; padding:2px 7px; border-radius:4px; margin-left:6px;'>{status}</span>"
+                    f"</div>"
+                    f"</div>",
+                    unsafe_allow_html=True
+                )
+
     st.divider()
 
     # ── Tabs for sections ────────────────────────────────────────────────
@@ -603,6 +696,8 @@ if result:
                 icon = {
                     "PLANNING": "🎯",
                     "TOOL_CALL": "🔧",
+                    "TOOL_FAILURE": "⚠️",
+                    "FAILURE_RECOVERY": "🛡️",
                     "LLM_REASONING": "🧠",
                     "DECISION": "⚖️",
                     "REPORT": "📋"
@@ -610,11 +705,13 @@ if result:
                 css_class = {
                     "PLANNING": "step-plan",
                     "TOOL_CALL": "step-tool",
+                    "TOOL_FAILURE": "step-fail",
+                    "FAILURE_RECOVERY": "step-recover",
                     "LLM_REASONING": "step-reason",
                     "REPORT": "step-report"
                 }.get(action, "step-card")
 
-                with st.expander(f"{icon} Step {step_num}: {desc[:90]}...", expanded=(action == "PLANNING")):
+                with st.expander(f"{icon} Step {step_num}: {desc[:90]}...", expanded=action in ("PLANNING", "TOOL_FAILURE", "FAILURE_RECOVERY")):
                     col_a, col_b = st.columns([1, 2])
                     with col_a:
                         st.markdown(f"**Type:** `{action}`")
@@ -726,6 +823,24 @@ if result:
                                 f"- {status_icon} **[{sg.get('id', 'SG')}]** {sg.get('description', '')} "
                                 f"*(Target tool: `{sg.get('target_tool', 'N/A')}`)*"
                             )
+                st.divider()
+
+            # ── Section 0.5: Tool Failures & Autonomous Recoveries ────
+            failure_events = report.get("tool_failures_and_recoveries") or result.get("tool_failure_events", [])
+            if failure_events:
+                st.markdown("#### 🛠️ Tool Failure Simulation & Autonomous Recovery Audit")
+                st.warning(
+                    f"**Xiarch Failure Simulation Active:** The agent encountered {len(failure_events)} simulated tool disruption(s) "
+                    "and autonomously adapted its investigation strategy."
+                )
+                for fe in failure_events:
+                    rec_status = fe.get("recovery_status", "UNKNOWN")
+                    rec_badge = "🛡️ RECOVERED" if rec_status == "RECOVERED" else "⚠️ PENDING"
+                    with st.expander(f"{rec_badge} — Tool: `{fe.get('tool_name')}` ({fe.get('failure_type')})", expanded=True):
+                        st.markdown(f"- **Simulated Failure Type:** `{fe.get('failure_type')}`")
+                        st.markdown(f"- **Injected Error:** `{fe.get('error_message')}`")
+                        st.markdown(f"- **Recovery Strategy:** `{fe.get('recovery_strategy', 'N/A')}`")
+                        st.markdown(f"- **Recovery Details:** {fe.get('recovery_details', 'N/A')}")
                 st.divider()
 
             # ── Section 1: Alert Summary ─────────────────────────────
@@ -891,15 +1006,36 @@ if result:
             st.markdown("#### 📝 Final Analyst Summary")
             st.success(report.get("final_analyst_summary", "No summary provided."))
 
-            # ── Download button ──────────────────────────────────────
+            # ── Download buttons ─────────────────────────────────────
             st.divider()
-            st.download_button(
-                label="⬇️ Download Full Report (JSON)",
-                data=final_json,
-                file_name=f"soc_report_{report.get('report_id', 'unknown')}.json",
-                mime="application/json",
-                use_container_width=True,
-            )
+
+            # Prepare markdown string
+            final_md = result.get("final_report_markdown")
+            if not final_md:
+                try:
+                    from models.report import InvestigationReport
+                    final_md = InvestigationReport(**report).export_markdown()
+                except Exception:
+                    final_md = f"# AI SOC Alert Investigation Report\n\n```json\n{final_json}\n```"
+
+            dl1, dl2 = st.columns(2)
+            with dl1:
+                st.download_button(
+                    label="⬇️ Download Report (JSON)",
+                    data=final_json,
+                    file_name=f"soc_report_{report.get('report_id', 'unknown')}.json",
+                    mime="application/json",
+                    use_container_width=True,
+                )
+            with dl2:
+                st.download_button(
+                    label="⬇️ Download Report (Markdown)",
+                    data=final_md,
+                    file_name=f"soc_report_{report.get('report_id', 'unknown')}.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                )
+
 
 # ---------------------------------------------------------------------------
 # Footer

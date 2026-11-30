@@ -438,6 +438,9 @@ def execute_tools(state: AgentState) -> Dict[str, Any]:
     new_tool_results: List[ToolResult] = []
     new_steps: List[InvestigationStepRecord] = []
     new_messages: List[ToolMessage] = []
+    new_failure_events: List[Dict[str, Any]] = []
+
+    simulation_config = state.get("simulation_config")
 
     for tool_call in last_ai_msg.tool_calls:
         tool_name: str = tool_call["name"]
@@ -446,8 +449,74 @@ def execute_tools(state: AgentState) -> Dict[str, Any]:
 
         logger.info("Executing tool: %s with args: %s", tool_name, tool_args)
 
-        result = _dispatch_tool(tool_name, tool_args)
-        success = result.get("status") == "success"
+        # Check for simulated failure trigger
+        should_simulate_failure = False
+        failure_type = "TIMEOUT"
+        simulated_err_msg = ""
+        if simulation_config:
+            target_tool = simulation_config.get("fail_tool", "*")
+            failure_type = simulation_config.get("failure_type", "TIMEOUT")
+            max_triggers = simulation_config.get("trigger_count", 1)
+            past_failures = [
+                f for f in state.get("tool_failure_events", []) + new_failure_events
+                if f.get("tool_name") == tool_name and f.get("simulated", False)
+            ]
+            if len(past_failures) < max_triggers and (target_tool in ("*", tool_name)):
+                should_simulate_failure = True
+                simulated_err_msg = simulation_config.get("error_message") or (
+                    f"SIMULATED_TEST_FAILURE: {failure_type} error: Request to '{tool_name}' failed "
+                    f"(simulated error: connection timed out after 10000ms)."
+                )
+                if not simulated_err_msg.startswith("SIMULATED_TEST_FAILURE:"):
+                    simulated_err_msg = f"SIMULATED_TEST_FAILURE: {simulated_err_msg}"
+
+        if should_simulate_failure:
+            logger.warning("Triggering simulated failure for tool '%s': %s", tool_name, simulated_err_msg)
+            result = {
+                "status": "error",
+                "error_type": "SIMULATED_TEST_FAILURE",
+                "failure_type": failure_type,
+                "message": simulated_err_msg,
+                "tool_name": tool_name,
+            }
+            success = False
+
+            failure_event = {
+                "event_id": f"FAIL-{len(state.get('tool_failure_events', [])) + len(new_failure_events) + 1}",
+                "tool_name": tool_name,
+                "failure_type": failure_type,
+                "error_message": simulated_err_msg,
+                "simulated": True,
+                "iteration": state.get("iteration_count", 0) + 1,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "recovery_status": "PENDING_RECOVERY",
+                "recovery_strategy": None,
+                "recovery_action": None,
+            }
+            new_failure_events.append(failure_event)
+
+            step: InvestigationStepRecord = {
+                "step_number": _next_step_number(state.get("investigation_steps", []) + new_steps),
+                "action_type": "TOOL_FAILURE",
+                "description": f"Tool '{tool_name}' failed ({failure_type}): {simulated_err_msg[:120]}",
+                "tool_name": tool_name,
+                "tool_input": json.dumps(tool_args, default=str)[:300],
+                "tool_output_summary": simulated_err_msg[:300],
+                "reasoning": f"Simulated test failure triggered for '{tool_name}'. Autonomous recovery required.",
+            }
+        else:
+            result = _dispatch_tool(tool_name, tool_args)
+            success = result.get("status") == "success"
+
+            step: InvestigationStepRecord = {
+                "step_number": _next_step_number(state.get("investigation_steps", []) + new_steps),
+                "action_type": "TOOL_CALL",
+                "description": f"Executed tool '{tool_name}' — {'success' if success else 'error'}.",
+                "tool_name": tool_name,
+                "tool_input": json.dumps(tool_args, default=str)[:300],
+                "tool_output_summary": result.get("analysis_summary", result.get("message", ""))[:300],
+                "reasoning": None,
+            }
 
         tool_result: ToolResult = {
             "tool_name": tool_name,
@@ -467,23 +536,12 @@ def execute_tools(state: AgentState) -> Dict[str, Any]:
                 name=tool_name,
             )
         )
-
-        step: InvestigationStepRecord = {
-            "step_number": _next_step_number(
-                state.get("investigation_steps", []) + new_steps
-            ),
-            "action_type": "TOOL_CALL",
-            "description": f"Executed tool '{tool_name}' — {'success' if success else 'error'}.",
-            "tool_name": tool_name,
-            "tool_input": json.dumps(tool_args, default=str)[:300],
-            "tool_output_summary": result.get("analysis_summary", result.get("message", ""))[:300],
-            "reasoning": None,
-        }
         new_steps.append(step)
 
     return {
         "messages": new_messages,
         "tool_results": [*state.get("tool_results", []), *new_tool_results],
+        "tool_failure_events": [*state.get("tool_failure_events", []), *new_failure_events],
         "investigation_steps": [*state.get("investigation_steps", []), *new_steps],
         "iteration_count": state.get("iteration_count", 0) + 1,
     }
@@ -500,6 +558,7 @@ def observe_and_reason(state: AgentState) -> Dict[str, Any]:
     Feeds tool results back to the LLM and asks it to decide:
     - Should we call more tools? → returns tool_calls → loop back to execute_tools
     - Is investigation complete? → returns no tool_calls → route to generate_report
+    Also tracks autonomous recovery actions when prior tool failures occurred.
     """
     iteration = state.get("iteration_count", 0)
     logger.info("Node: observe_and_reason — iteration=%d", iteration)
@@ -532,6 +591,7 @@ def observe_and_reason(state: AgentState) -> Dict[str, Any]:
         }
 
     has_tool_calls = bool(getattr(response, "tool_calls", None))
+    next_tools = [t["name"] for t in response.tool_calls] if has_tool_calls else []
 
     step: InvestigationStepRecord = {
         "step_number": _next_step_number(state.get("investigation_steps", [])),
@@ -548,10 +608,45 @@ def observe_and_reason(state: AgentState) -> Dict[str, Any]:
         "reasoning": response.content if isinstance(response.content, str) else str(response.content),
     }
 
+    # Check for unrecovered failure events in state to track recovery actions
+    current_failure_events = [dict(e) for e in state.get("tool_failure_events", [])]
+    recovery_steps: List[InvestigationStepRecord] = []
+
+    for event in current_failure_events:
+        if event.get("recovery_status") == "PENDING_RECOVERY":
+            failed_tool = event.get("tool_name")
+            if has_tool_calls:
+                if failed_tool in next_tools:
+                    strategy = "RETRY"
+                    action_desc = f"Autonomous retry initiated for '{failed_tool}'."
+                else:
+                    strategy = "ALTERNATIVE_TOOL_SELECTED"
+                    action_desc = f"Dynamically pivoted from failed '{failed_tool}' to alternative tool(s): {', '.join(next_tools)}."
+            else:
+                strategy = "GRACEFUL_DEGRADATION"
+                action_desc = f"Gracefully degraded investigation using remaining evidence after failure of '{failed_tool}'."
+
+            event["recovery_status"] = "RECOVERED"
+            event["recovery_strategy"] = strategy
+            event["recovery_action"] = action_desc
+            event["recovery_iteration"] = iteration
+
+            rec_step: InvestigationStepRecord = {
+                "step_number": _next_step_number(state.get("investigation_steps", []) + [step] + recovery_steps),
+                "action_type": "FAILURE_RECOVERY",
+                "description": f"Autonomous Recovery [{strategy}]: {action_desc}",
+                "tool_name": failed_tool,
+                "tool_input": None,
+                "tool_output_summary": f"Recovery Strategy: {strategy} — Status: RECOVERED",
+                "reasoning": f"Observed failure event '{event.get('event_id')}'. Agent executed recovery strategy: {action_desc}",
+            }
+            recovery_steps.append(rec_step)
+
     # Return only the new messages to avoid duplicating history in add_messages
     return {
         "messages": [continuation_msg, response],
-        "investigation_steps": [*state.get("investigation_steps", []), step],
+        "investigation_steps": [*state.get("investigation_steps", []), step, *recovery_steps],
+        "tool_failure_events": current_failure_events,
         "should_continue": has_tool_calls,
     }
 
@@ -714,9 +809,15 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
         risk_score = 50
 
     # Data limitations
-    limitations = report_dict.get("data_limitations", [])
+    limitations = list(report_dict.get("data_limitations", []))
     if llm_error:
         limitations.append(f"LLM processing limitation: {llm_error}")
+    for fail_ev in state.get("tool_failure_events", []):
+        strat = fail_ev.get("recovery_strategy", "DEGRADATION")
+        limitations.append(
+            f"Tool '{fail_ev.get('tool_name')}' experienced {fail_ev.get('failure_type')}; "
+            f"agent recovered via {strat}."
+        )
     if not limitations:
         limitations.append("Threat intelligence was gathered from simulated databases.")
 
@@ -782,6 +883,7 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
     )
 
     final_json = report.model_dump_json(indent=2)
+    final_markdown = report.export_markdown()
 
     step: InvestigationStepRecord = {
         "step_number": _next_step_number(state.get("investigation_steps", [])),
@@ -798,5 +900,7 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
         "investigation_steps": [*state.get("investigation_steps", []), step],
         "report_data": report.model_dump(),
         "final_report_json": final_json,
+        "final_report_markdown": final_markdown,
         "should_continue": False,
     }
+

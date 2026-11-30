@@ -230,3 +230,213 @@ class InvestigationReport(BaseModel):
     )
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def export_markdown(self) -> str:
+        """
+        Export the full investigation report as a clean, professionally formatted Markdown document.
+        Covers all 10 sections including goal formulation, failure recovery audits, findings, and remediation.
+        """
+        lines = []
+        lines.append(f"# AI SOC Alert Investigation Report: {self.report_id}")
+        lines.append("")
+        gen_str = self.generated_at.strftime('%Y-%m-%d %H:%M:%S UTC') if hasattr(self.generated_at, 'strftime') else str(self.generated_at)
+        lines.append(f"**Generated At:** {gen_str}  ")
+        lines.append(f"**Agent Version:** {self.agent_version} | **Model:** {self.model_used} | **Iterations:** {self.total_iterations}  ")
+        lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 0: Autonomous Goal & Plan
+        lines.append("## 0. Autonomous Investigation Goal & Decomposition")
+        lines.append("")
+        lines.append(f"**Natural Language Goal:** {self.investigation_goal}")
+        lines.append("")
+        if self.investigation_plan:
+            plan = self.investigation_plan
+            if plan.get("primary_hypothesis"):
+                lines.append(f"**Primary Hypothesis:** {plan['primary_hypothesis']}")
+                lines.append("")
+            iocs = plan.get("key_iocs", [])
+            if iocs:
+                lines.append(f"**Identified IoCs:** {', '.join(f'`{ioc}`' for ioc in iocs)}")
+                lines.append("")
+            tools = plan.get("anticipated_tools", [])
+            if tools:
+                lines.append(f"**Anticipated Tools:** {', '.join(f'`{t}`' for t in tools)}")
+                lines.append("")
+            sub_goals = plan.get("sub_goals", [])
+            if sub_goals:
+                lines.append("### Milestones & Sub-Goals")
+                lines.append("")
+                lines.append("| ID | Status | Description | Target Tool |")
+                lines.append("| :--- | :--- | :--- | :--- |")
+                for sg in sub_goals:
+                    status = sg.get("status", "PENDING")
+                    status_badge = "✅ COMPLETED" if status == "COMPLETED" else f"⏳ {status}"
+                    lines.append(f"| {sg.get('id', 'SG')} | {status_badge} | {sg.get('description', '')} | `{sg.get('target_tool', 'N/A')}` |")
+                lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 0.5: Tool Failures & Recovery Audit (if any)
+        if self.tool_failures_and_recoveries:
+            lines.append("## 🛠️ Tool Failure Simulation & Autonomous Recovery Audit")
+            lines.append("")
+            lines.append(f"> [!WARNING]")
+            lines.append(f"> **Xiarch Assessment Failure Simulation Active**: The agent encountered {len(self.tool_failures_and_recoveries)} simulated tool disruption(s) and executed autonomous recovery strategies.")
+            lines.append("")
+            for idx, event in enumerate(self.tool_failures_and_recoveries, 1):
+                rec_status = event.get("recovery_status", "UNKNOWN")
+                badge = "🛡️ RECOVERED" if rec_status == "RECOVERED" else "⚠️ PENDING"
+                lines.append(f"### Disruption #{idx}: `{event.get('tool_name')}` [{badge}]")
+                lines.append(f"- **Failure Type:** `{event.get('failure_type')}`")
+                lines.append(f"- **Simulated Error:** `{event.get('error_message')}`")
+                lines.append(f"- **Recovery Strategy:** `{event.get('recovery_strategy', 'N/A')}`")
+                lines.append(f"- **Recovery Details:** {event.get('recovery_details', 'N/A')}")
+                lines.append("")
+            lines.append("---")
+            lines.append("")
+
+        # Section 1: Alert Summary
+        lines.append("## 1. Alert Summary")
+        lines.append("")
+        lines.append(self.alert_summary)
+        lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 2: Alert Details
+        lines.append("## 2. Alert Details")
+        lines.append("")
+        details = self.alert_details
+        lines.append("| Field | Value |")
+        lines.append("| :--- | :--- |")
+        lines.append(f"| **Alert Type** | {details.alert_type or 'N/A'} |")
+        lines.append(f"| **Severity** | {details.severity.value if hasattr(details.severity, 'value') else details.severity} |")
+        lines.append(f"| **Source IP** | `{details.source_ip or 'N/A'}` |")
+        lines.append(f"| **Target IP** | `{details.target_ip or 'N/A'}` |")
+        lines.append(f"| **Domain** | `{details.domain or 'N/A'}` |")
+        lines.append(f"| **Username** | `{details.username or 'N/A'}` |")
+        if details.additional_iocs:
+            lines.append(f"| **Additional IoCs** | {', '.join(f'`{i}`' for i in details.additional_iocs)} |")
+        lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 3: Evidence Collected
+        lines.append("## 3. Evidence Collected")
+        lines.append("")
+        if self.evidence_collected:
+            for ev in self.evidence_collected:
+                confirmed = "✅ Confirmed" if ev.is_confirmed else "⚠️ Simulated"
+                lines.append(f"### Tool: `{ev.tool_name}` ({confirmed} - `{ev.data_source_note}`)")
+                lines.append(f"- **Input Used:** `{ev.input_used}`")
+                lines.append(f"- **Output Summary:** {ev.output_summary}")
+                lines.append("")
+        else:
+            lines.append("*No evidence collected.*")
+            lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 4: Investigation Steps Trace
+        lines.append("## 4. Investigation Steps Trace")
+        lines.append("")
+        for step in self.investigation_steps:
+            lines.append(f"**Step {step.step_number} [{step.action_type}]:** {step.description}  ")
+            if step.tool_name:
+                lines.append(f"- Tool: `{step.tool_name}`  ")
+            if step.tool_input:
+                lines.append(f"- Input: `{step.tool_input}`  ")
+            if step.tool_output_summary:
+                lines.append(f"- Output: {step.tool_output_summary}  ")
+            if step.reasoning:
+                lines.append(f"- Reasoning: *{step.reasoning}*  ")
+            lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 5: Findings
+        lines.append("## 5. Key Findings")
+        lines.append("")
+        if self.findings:
+            for f in self.findings:
+                conf = "CONFIRMED" if f.is_confirmed else "SUSPECTED"
+                sev_val = f.severity.value if hasattr(f.severity, 'value') else f.severity
+                lines.append(f"### [{sev_val}] {f.title} ({conf})")
+                lines.append(f"{f.description}")
+                lines.append("")
+                if f.supporting_evidence:
+                    lines.append(f"*Supporting Evidence: {', '.join(f'`{e}`' for e in f.supporting_evidence)}*")
+                    lines.append("")
+        else:
+            lines.append("*No findings recorded.*")
+            lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 6: Risk Assessment
+        lines.append("## 6. Risk Assessment")
+        lines.append("")
+        risk = self.risk_assessment
+        risk_lvl = risk.overall_risk_level.value if hasattr(risk.overall_risk_level, 'value') else risk.overall_risk_level
+        lines.append(f"- **Overall Risk Level:** `{risk_lvl}` (Risk Score: **{risk.risk_score}/100**)")
+        lines.append(f"- **Attack Vector:** {risk.attack_vector or 'N/A'}")
+        lines.append(f"- **Potential Impact:** {risk.potential_impact}")
+        if risk.affected_assets:
+            lines.append(f"- **Affected Assets:** {', '.join(risk.affected_assets)}")
+        if risk.threat_actor_assessment:
+            lines.append(f"- **Threat Actor Assessment:** {risk.threat_actor_assessment}")
+        lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 7: Confidence & Limitations
+        lines.append("## 7. Confidence & Limitations")
+        lines.append("")
+        conf = self.confidence_and_limitations
+        conf_lvl = conf.overall_confidence.value if hasattr(conf.overall_confidence, 'value') else conf.overall_confidence
+        lines.append(f"- **Overall Confidence:** `{conf_lvl}` — {conf.confidence_rationale}")
+        lines.append("")
+        if conf.data_limitations:
+            lines.append("**Data Limitations:**")
+            for lim in conf.data_limitations:
+                lines.append(f"- {lim}")
+            lines.append("")
+        if conf.assumptions_made:
+            lines.append("**Assumptions Made:**")
+            for asm in conf.assumptions_made:
+                lines.append(f"- {asm}")
+            lines.append("")
+        if conf.recommended_additional_data:
+            lines.append("**Recommended Additional Data:**")
+            for rad in conf.recommended_additional_data:
+                lines.append(f"- {rad}")
+            lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 8: Recommended Actions
+        lines.append("## 8. Recommended Actions")
+        lines.append("")
+        if self.recommended_actions:
+            for act in self.recommended_actions:
+                team = f" (Assignee: {act.responsible_team})" if act.responsible_team else ""
+                lines.append(f"- **[{act.priority}]** {act.action}{team}")
+                lines.append(f"  - *Rationale:* {act.rationale}")
+            lines.append("")
+        else:
+            lines.append("*No actions recommended.*")
+            lines.append("")
+        lines.append("---")
+        lines.append("")
+
+        # Section 9: Final Analyst Summary
+        lines.append("## 9. Final Analyst Summary")
+        lines.append("")
+        lines.append(self.final_analyst_summary)
+        lines.append("")
+        lines.append("---")
+        lines.append("*Report generated autonomously by AI SOC Alert Investigation Agent.*")
+
+        return "\n".join(lines)

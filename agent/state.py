@@ -80,5 +80,6 @@ class AgentState(TypedDict):
     # Output
     report_data: Optional[Dict[str, Any]]
     final_report_json: Optional[str]
+    final_report_markdown: Optional[str]
     error: Optional[str]
 
