@@ -112,6 +112,12 @@ def analyze_logs(
         source_ip, username, target_host, event_type, keyword,
     )
 
+    source_ip = str(source_ip).strip() if source_ip is not None else ""
+    username = str(username).strip() if username is not None else ""
+    target_host = str(target_host).strip() if target_host is not None else ""
+    event_type = str(event_type).strip() if event_type is not None else ""
+    keyword = str(keyword).strip() if keyword is not None else ""
+
     if not any([source_ip, username, target_host, event_type, keyword]):
         return {
             "status": "error",
@@ -123,6 +129,7 @@ def analyze_logs(
     matched: List[Dict[str, Any]] = []
     for log in _SIMULATED_LOGS:
         if source_ip and source_ip not in log.get("source_ip", ""):
+
             continue
         if username and username.lower() not in log.get("username", "").lower():
             continue
@@ -189,9 +196,10 @@ def analyze_logs(
     if lateral and (source_ip or target_host):
         findings.append(
             f"LATERAL_MOVEMENT_INDICATOR: Internal host-to-host authentication detected "
-            f"({lateral[0]['source_ip']} → {lateral[0]['target_host']})"
+            f"({lateral[0]['source_ip']} -> {lateral[0]['target_host']})"
         )
         patterns["lateral_movement"] = lateral
+
 
     # Off-hours access
     off_hours: List[str] = []

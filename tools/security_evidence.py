@@ -105,14 +105,37 @@ def analyze_security_evidence(
         A dict containing matched attack patterns, MITRE ATT&CK mappings,
         a risk score, evidence gaps, and a synthesised threat assessment.
     """
+    if not isinstance(alert_description, str):
+        alert_description = str(alert_description) if alert_description is not None else ""
+    if not isinstance(additional_context, str):
+        additional_context = str(additional_context) if additional_context is not None else ""
+
     logger.info("security_evidence analysis called — alert=%s...", alert_description[:80])
 
-    log_findings = log_findings or []
-    ip_findings = ip_findings or []
-    domain_findings = domain_findings or []
+    if isinstance(log_findings, str):
+        log_findings = [log_findings]
+    elif not isinstance(log_findings, list):
+        log_findings = [str(log_findings)] if log_findings is not None else []
+    else:
+        log_findings = [str(f) for f in log_findings]
+
+    if isinstance(ip_findings, str):
+        ip_findings = [ip_findings]
+    elif not isinstance(ip_findings, list):
+        ip_findings = [str(ip_findings)] if ip_findings is not None else []
+    else:
+        ip_findings = [str(f) for f in ip_findings]
+
+    if isinstance(domain_findings, str):
+        domain_findings = [domain_findings]
+    elif not isinstance(domain_findings, list):
+        domain_findings = [str(domain_findings)] if domain_findings is not None else []
+    else:
+        domain_findings = [str(f) for f in domain_findings]
 
     all_findings: List[str] = log_findings + ip_findings + domain_findings
-    all_text = " ".join(all_findings + [alert_description, additional_context or ""]).lower()
+    all_text = " ".join(all_findings + [alert_description, additional_context]).lower()
+
 
     # ---- Match attack patterns --------------------------------------------
     matched_patterns: List[Dict[str, Any]] = []
@@ -208,7 +231,7 @@ def analyze_security_evidence(
         if p["mitre_tactic"][:6] in tactic_order else 99,
     )
     for p in sorted_patterns:
-        attack_chain.append(f"{p['mitre_tactic']} → {p['pattern_name']}")
+        attack_chain.append(f"{p['mitre_tactic']} -> {p['pattern_name']}")
 
     return {
         "status": "success",
@@ -238,7 +261,8 @@ def analyze_security_evidence(
         "analysis_summary": (
             f"Cross-correlation of {len(all_findings)} evidence items matched {len(matched_patterns)} "
             f"attack pattern(s) with a total risk score of {total_risk_score}/100 ({risk_level}). "
-            + (f"Attack chain: {' → '.join([p['pattern_name'] for p in sorted_patterns][:3])}." if attack_chain else "No clear attack chain identified.")
+            + (f"Attack chain: {' -> '.join([p['pattern_name'] for p in sorted_patterns][:3])}." if attack_chain else "No clear attack chain identified.")
             + (f" Evidence gaps: {len(evidence_gaps)}." if evidence_gaps else "")
         ),
     }
+

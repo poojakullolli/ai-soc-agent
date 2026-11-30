@@ -49,18 +49,42 @@ def main():
         choices=["TIMEOUT", "RATE_LIMIT", "SERVICE_UNAVAILABLE", "INVALID_RESPONSE"],
         help="Type of simulated failure to inject",
     )
+    parser.add_argument("--demo", action="store_true", help="Run in autonomous demonstration mode (no API key required)")
+    parser.add_argument(
+        "--scenario",
+        type=str,
+        default="ssh_brute_force",
+        choices=["ssh_brute_force", "phishing", "c2_malware"],
+        help="Preset scenario to run in demonstration mode",
+    )
     args = parser.parse_args()
 
     alert_text = args.alert.strip() or DEFAULT_SAMPLE_ALERT
     severity = args.severity
     goal = args.goal.strip()
 
-    if not config.OPENAI_API_KEY:
-        print("[ERROR] OPENAI_API_KEY is not set.")
-        print("Please set your OpenAI API key in .env or via environment variable:")
-        print("  $env:OPENAI_API_KEY = 'sk-...' (PowerShell)")
-        print("  export OPENAI_API_KEY='sk-...' (Linux/macOS)")
-        sys.exit(1)
+    has_real_key = bool(config.OPENAI_API_KEY and not config.OPENAI_API_KEY.startswith("sk-your"))
+    if args.demo or not has_real_key:
+        if not has_real_key and not args.demo:
+            print("[INFO] OPENAI_API_KEY not configured. Running in Autonomous Demonstration Mode.")
+            print("       (To run live against OpenAI API, set a valid key in .env or via OPENAI_API_KEY)\n")
+        from demo_investigation import run_scenario
+
+        scenario_key = args.scenario
+        alert_lower = alert_text.lower()
+        if "phish" in alert_lower or "bank" in alert_lower or "link" in alert_lower:
+            scenario_key = "phishing"
+        elif "c2" in alert_lower or "payload" in alert_lower or "curl" in alert_lower or "outbound" in alert_lower or "malicious-c2" in alert_lower:
+            scenario_key = "c2_malware"
+
+        run_scenario(
+            scenario_key=scenario_key,
+            simulate_failure=args.simulate_failure,
+            fail_tool=args.fail_tool if args.simulate_failure else "",
+            failure_type=args.failure_type,
+            show_markdown=args.markdown,
+        )
+        return
 
     sim_config = {
         "fail_tool": args.fail_tool,

@@ -277,3 +277,65 @@ class TestSecurityEvidence:
         """Empty alert description doesn't crash the tool."""
         result = analyze_security_evidence("")
         assert result["status"] == "success"
+
+    def test_security_evidence_malformed_inputs(self):
+        """Tool gracefully handles string or None instead of list for findings."""
+        result = analyze_security_evidence(
+            alert_description=None,
+            log_findings="Single log finding string",
+            ip_findings=None,
+            domain_findings=12345,
+        )
+        assert result["status"] == "success"
+        assert "analysis_summary" in result
+
+
+# ===========================================================================
+# Tool Input Hardening & Edge Case Tests
+# ===========================================================================
+
+class TestToolInputHardening:
+    """Verifies that all tools defend against unexpected types, malformed dicts, and None values."""
+
+    def test_investigate_domain_dict_input(self):
+        result = investigate_domain({"domain": "phishing-bank-secure.xyz"})
+        assert result["status"] == "success"
+        assert result["domain"] == "phishing-bank-secure.xyz"
+
+    def test_investigate_domain_empty_dict(self):
+        result = investigate_domain({})
+        assert result["status"] == "error"
+
+    def test_investigate_domain_none_input(self):
+        result = investigate_domain(None)
+        assert result["status"] == "error"
+
+    def test_investigate_domain_int_input(self):
+        result = investigate_domain(12345)
+        assert result["status"] == "error"
+
+    def test_ip_reputation_dict_input(self):
+        result = lookup_ip_reputation({"ip_address": "185.220.101.45"})
+        assert result["status"] == "success"
+        assert result["is_malicious"] is True
+
+    def test_ip_reputation_empty_dict(self):
+        result = lookup_ip_reputation({})
+        assert result["status"] == "error"
+
+    def test_ip_reputation_none_input(self):
+        result = lookup_ip_reputation(None)
+        assert result["status"] == "error"
+
+    def test_ip_reputation_int_input(self):
+        result = lookup_ip_reputation(12345)
+        assert result["status"] == "error"
+
+    def test_analyze_logs_numeric_ip(self):
+        result = analyze_logs(source_ip=185)
+        assert result["status"] == "success"
+
+    def test_analyze_logs_none_kwargs(self):
+        result = analyze_logs(source_ip=None, username=None)
+        assert result["status"] == "error"
+

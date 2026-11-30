@@ -161,13 +161,18 @@ def investigate_domain(domain: str) -> Dict[str, Any]:
     """
     logger.info("domain_investigation called — domain=%s", domain)
 
+    if isinstance(domain, dict):
+        domain = domain.get("domain", "")
+    if not isinstance(domain, str):
+        domain = str(domain) if domain is not None else ""
+
     # Normalise — remove protocol and trailing slashes
     domain = re.sub(r"^https?://", "", domain, flags=re.IGNORECASE).split("/")[0].strip().lower()
 
-    if not domain:
+    if not domain or "." not in domain:
         return {
             "status": "error",
-            "message": "No domain name provided.",
+            "message": f"Invalid domain name: '{domain}'. Domain must be a valid hostname with an extension (e.g., example.com).",
             "data_source": "SIMULATED_DATA",
         }
 

@@ -173,16 +173,23 @@ def lookup_ip_reputation(ip_address: str) -> Dict[str, Any]:
     """
     logger.info("ip_reputation lookup — ip=%s", ip_address)
 
+    if isinstance(ip_address, dict):
+        ip_address = ip_address.get("ip_address", "")
+    if not isinstance(ip_address, str):
+        ip_address = str(ip_address) if ip_address is not None else ""
+    ip_address = ip_address.strip()
+
     # Validate the IP address format
     try:
         ipaddress.ip_address(ip_address)
-    except ValueError:
+    except (ValueError, TypeError):
         return {
             "status": "error",
             "ip_address": ip_address,
             "message": f"'{ip_address}' is not a valid IP address.",
             "data_source": "SIMULATED_DATA",
         }
+
 
     # Look up in simulated database
     data = _IP_DATABASE.get(ip_address)
