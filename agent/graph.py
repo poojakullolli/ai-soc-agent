@@ -40,6 +40,7 @@ from agent.nodes import (
     execute_tools,
     generate_report,
     observe_and_reason,
+    plan_investigation,
 )
 from agent.state import AgentState
 
@@ -121,13 +122,17 @@ def build_graph() -> StateGraph:
     graph = StateGraph(AgentState)
 
     # Register nodes
+    graph.add_node("plan_investigation", plan_investigation)
     graph.add_node("analyze_alert", analyze_alert)
     graph.add_node("execute_tools", execute_tools)
     graph.add_node("observe_and_reason", observe_and_reason)
     graph.add_node("generate_report", generate_report)
 
-    # Set entry point
-    graph.set_entry_point("analyze_alert")
+    # Set entry point to autonomous planning
+    graph.set_entry_point("plan_investigation")
+
+    # plan_investigation → analyze_alert
+    graph.add_edge("plan_investigation", "analyze_alert")
 
     # analyze_alert → execute_tools OR generate_report (if no tool calls)
     graph.add_conditional_edges(
@@ -162,13 +167,20 @@ def build_graph() -> StateGraph:
 # Convenience runner
 # ---------------------------------------------------------------------------
 
-def run_investigation(alert_text: str, alert_severity: str = "UNKNOWN") -> AgentState:
+def run_investigation(
+    alert_text: str,
+    alert_severity: str = "UNKNOWN",
+    investigation_goal: str = "",
+    simulation_config: Optional[dict] = None,
+) -> AgentState:
     """
     Run a full investigation for a given alert.
 
     Args:
-        alert_text:     The raw alert text from the analyst.
-        alert_severity: Optional severity level string.
+        alert_text:         The raw alert text from the analyst.
+        alert_severity:     Optional severity level string.
+        investigation_goal: Optional natural language high-level goal.
+        simulation_config:  Optional failure simulation configuration.
 
     Returns:
         The final AgentState after the investigation completes.
@@ -177,20 +189,30 @@ def run_investigation(alert_text: str, alert_severity: str = "UNKNOWN") -> Agent
 
     app = build_graph()
 
+    goal = (
+        investigation_goal.strip()
+        if investigation_goal and investigation_goal.strip()
+        else f"Investigate alert, identify root cause, evaluate threat severity, and formulate mitigation actions."
+    )
+
     initial_state: AgentState = {
+        "investigation_goal": goal,
         "alert_text": alert_text,
         "alert_severity": alert_severity,
+        "investigation_plan": None,
         "messages": [],
         "tool_results": [],
         "investigation_steps": [],
         "iteration_count": 0,
         "should_continue": True,
+        "tool_failure_events": [],
+        "simulation_config": simulation_config,
         "report_data": None,
         "final_report_json": None,
         "error": None,
     }
 
-    logger.info("Starting investigation for alert: %s...", alert_text[:100])
+    logger.info("Starting investigation for goal: '%s', alert: %s...", goal[:60], alert_text[:80])
     final_state = app.invoke(initial_state)
     logger.info(
         "Investigation complete — %d steps, %d tool calls, report generated: %s",

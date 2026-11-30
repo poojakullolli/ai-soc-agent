@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, ConfigDict
 
@@ -184,6 +184,20 @@ class InvestigationReport(BaseModel):
     agent_version: str = Field("1.0.0")
     model_used: str = Field(..., description="LLM model used for investigation.")
     total_iterations: int = Field(..., description="Number of tool-calling iterations performed.")
+
+    # Goal & Autonomous Planning (Assessment Requirements)
+    investigation_goal: str = Field(
+        default="Investigate alert, identify root cause, evaluate threat level, and formulate response.",
+        description="High-level natural language goal of the investigation.",
+    )
+    investigation_plan: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Autonomous goal decomposition, hypotheses, and milestones.",
+    )
+    tool_failures_and_recoveries: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Audit log of any tool execution failures, retries, and recovery outcomes.",
+    )
 
     # Section 1 — Alert Summary
     alert_summary: str = Field(..., description="One-paragraph executive summary of the alert and outcome.")

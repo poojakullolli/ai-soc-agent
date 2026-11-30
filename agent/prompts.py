@@ -84,10 +84,37 @@ When generating the final report, produce a JSON object with these exact keys:
 """
 
 
-def build_initial_message(alert_text: str, alert_severity: str) -> str:
-    """Build the first human message that kicks off the investigation."""
-    return f"""Please investigate the following cybersecurity alert:
+def build_planning_prompt(investigation_goal: str, alert_text: str, alert_severity: str) -> str:
+    """Prompt asking the LLM to autonomously decompose the natural language goal into a structured plan."""
+    return f"""You are formulating the investigation plan for a cybersecurity alert.
 
+## High-Level Investigation Goal
+{investigation_goal}
+
+## Alert Details
+**Severity**: {alert_severity}
+**Alert Text**:
+{alert_text}
+
+Decompose this goal and alert into an autonomous investigation plan. Output a JSON object with:
+- "primary_hypothesis": Clear statement of the suspected threat or attack type.
+- "key_iocs": List of extracted IoCs (IPs, domains, usernames, hosts).
+- "sub_goals": List of sequential milestones, each with:
+    - "id": String ID (e.g. "SG-1", "SG-2")
+    - "description": What to investigate in this milestone
+    - "target_tool": Tool name to use (analyze_logs | lookup_ip_reputation | investigate_domain | analyze_security_evidence)
+    - "status": "PENDING"
+- "anticipated_tools": List of tool names planned for this investigation.
+
+Output ONLY valid JSON.
+"""
+
+
+def build_initial_message(alert_text: str, alert_severity: str, investigation_goal: str = "") -> str:
+    """Build the first human message that kicks off the investigation."""
+    goal_section = f"\n## High-Level Goal\n{investigation_goal}\n" if investigation_goal else ""
+    return f"""Please investigate the following cybersecurity alert:
+{goal_section}
 ## Alert Details
 **Severity**: {alert_severity}
 **Alert Text**:

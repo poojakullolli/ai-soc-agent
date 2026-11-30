@@ -30,6 +30,7 @@ from agent.prompts import (
     SYSTEM_PROMPT,
     build_continue_message,
     build_initial_message,
+    build_planning_prompt,
     build_report_prompt,
     build_tool_result_message,
 )
@@ -255,15 +256,102 @@ def _extract_json_from_text(text: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Node: plan_investigation
+# ---------------------------------------------------------------------------
+
+def plan_investigation(state: AgentState) -> Dict[str, Any]:
+    """
+    Node 0 — Autonomous Goal Decomposition & Planning.
+
+    Takes the high-level natural language investigation goal (or derives one),
+    uses the LLM to autonomously decompose the goal into sub-goals and milestones,
+    and establishes the initial investigation plan before tool execution begins.
+    """
+    goal = state.get("investigation_goal")
+    if not goal or not goal.strip():
+        goal = "Investigate alert, identify root cause, evaluate threat severity, and formulate mitigation actions."
+
+    logger.info("Node: plan_investigation — goal=%s...", goal[:80])
+
+    planning_prompt = build_planning_prompt(
+        investigation_goal=goal,
+        alert_text=state["alert_text"],
+        alert_severity=state.get("alert_severity", "UNKNOWN"),
+    )
+
+    plan: Dict[str, Any] = {}
+    try:
+        llm = _get_llm()
+        response = llm.invoke([
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content=planning_prompt),
+        ])
+        plan_raw = response.content if isinstance(response.content, str) else str(response.content)
+        plan = _extract_json_from_text(plan_raw)
+    except Exception as exc:
+        logger.warning("plan_investigation LLM call failed, using fallback decomposition: %s", exc)
+        plan = {}
+
+    # Robust fallback plan if LLM call failed or returned unparseable content
+    if not plan or not plan.get("sub_goals"):
+        plan = {
+            "primary_hypothesis": f"Investigate suspicious security indicators in alert: {state['alert_text'][:100]}",
+            "key_iocs": [],
+            "sub_goals": [
+                {
+                    "id": "SG-1",
+                    "description": "Assess external reputation of identified IP addresses and domains",
+                    "target_tool": "lookup_ip_reputation",
+                    "status": "PENDING",
+                },
+                {
+                    "id": "SG-2",
+                    "description": "Audit authentication and host command logs for suspicious activity",
+                    "target_tool": "analyze_logs",
+                    "status": "PENDING",
+                },
+                {
+                    "id": "SG-3",
+                    "description": "Cross-correlate all gathered evidence and map to MITRE ATT&CK",
+                    "target_tool": "analyze_security_evidence",
+                    "status": "PENDING",
+                },
+            ],
+            "anticipated_tools": ["lookup_ip_reputation", "analyze_logs", "analyze_security_evidence"],
+        }
+
+    step: InvestigationStepRecord = {
+        "step_number": _next_step_number(state.get("investigation_steps", [])),
+        "action_type": "PLANNING",
+        "description": f"Autonomous goal decomposition: {plan.get('primary_hypothesis', 'Formulated investigation plan.')}",
+        "tool_name": None,
+        "tool_input": None,
+        "tool_output_summary": f"Decomposed into {len(plan.get('sub_goals', []))} sub-goal(s) using {len(plan.get('anticipated_tools', []))} anticipated tool(s).",
+        "reasoning": json.dumps(plan, indent=2),
+    }
+
+    return {
+        "investigation_goal": goal,
+        "investigation_plan": plan,
+        "investigation_steps": [*state.get("investigation_steps", []), step],
+        "tool_results": state.get("tool_results", []),
+        "tool_failure_events": state.get("tool_failure_events", []),
+        "simulation_config": state.get("simulation_config"),
+        "iteration_count": 0,
+        "should_continue": True,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Node: analyze_alert
 # ---------------------------------------------------------------------------
 
 def analyze_alert(state: AgentState) -> Dict[str, Any]:
     """
-    Node 1 — Initial alert analysis.
+    Node 1 — Initial alert analysis and tool selection based on plan.
 
-    Sends the alert to the LLM with tool definitions.
-    The LLM analyses the alert and selects the first tools to call.
+    Sends the alert, goal, and plan to the LLM with tool definitions.
+    The LLM selects the first tools to execute according to the decomposed plan.
     """
     logger.info("Node: analyze_alert — alert=%s...", state["alert_text"][:80])
 
@@ -271,7 +359,8 @@ def analyze_alert(state: AgentState) -> Dict[str, Any]:
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=build_initial_message(
             state["alert_text"],
-            state["alert_severity"],
+            state.get("alert_severity", "UNKNOWN"),
+            investigation_goal=state.get("investigation_goal", ""),
         )),
     ]
 
@@ -637,6 +726,12 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
         agent_version="1.0.0",
         model_used=config.OPENAI_MODEL,
         total_iterations=state.get("iteration_count", 0),
+        investigation_goal=state.get(
+            "investigation_goal",
+            "Investigate alert, identify root cause, evaluate threat level, and formulate response."
+        ),
+        investigation_plan=state.get("investigation_plan"),
+        tool_failures_and_recoveries=state.get("tool_failure_events", []),
         alert_summary=report_dict.get(
             "alert_summary",
             f"Autonomous investigation of alert: '{state['alert_text'][:120]}'. "
