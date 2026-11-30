@@ -212,14 +212,14 @@ LOG_LEVEL=INFO
 
 ## 🖥️ Running the Application
 
-Launch the Streamlit web dashboard:
+### Option A: Streamlit Web Dashboard
+Launch the web interface:
 ```bash
 streamlit run ui/app.py
 ```
-
 Open your browser at `http://localhost:8501`.
 
-### Using the Interface:
+#### Using the Interface:
 1. **Enter API Key**: Provide your OpenAI API key in the sidebar (if not already set in `.env`).
 2. **Choose or Enter an Alert**:
    - Click one of the quick sample alerts in the sidebar (e.g., *SSH Brute Force*, *Phishing Click*, *Suspicious Outbound*).
@@ -230,11 +230,24 @@ Open your browser at `http://localhost:8501`.
    - **🔧 Tool Results**: Inspect raw output and structured findings from individual tools.
    - **📋 Investigation Report**: View the 9-section report, risk score card, recommended actions, and export the report to JSON.
 
+### Option B: Terminal CLI Runner
+You can also run investigations directly from your terminal with live trace streaming:
+```bash
+# Run with default SSH brute-force sample alert
+python run_investigation_cli.py
+
+# Run with a custom alert and severity
+python run_investigation_cli.py --alert "Suspicious outbound curl from 10.0.0.5 to malicious-c2.ru" --severity CRITICAL
+
+# Output pure JSON report
+python run_investigation_cli.py --alert "Failed SSH logins from 185.220.101.45" --json
+```
+
 ---
 
 ## 🧪 Testing
 
-The test suite includes 64 comprehensive unit and integration tests covering the Pydantic models, all 4 tools, agent state schemas, prompt construction, and LangGraph routing logic.
+The test suite includes **68** comprehensive unit and integration tests covering the Pydantic models, all 4 tools, agent state schemas, prompt construction, multi-turn agentic loop reasoning, and LangGraph routing logic.
 
 ### Run All Pytest Tests:
 ```bash

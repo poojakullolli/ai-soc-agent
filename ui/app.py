@@ -291,6 +291,9 @@ if start_btn and alert_text.strip():
 result = st.session_state.get("investigation_result")
 
 if result:
+    if result.get("error"):
+        st.warning(f"⚠️ Note: Investigation encountered an error during reasoning: {result['error']}")
+
     elapsed = st.session_state.get("investigation_elapsed", 0)
     tool_results: List[Dict] = result.get("tool_results", [])
     steps: List[Dict] = result.get("investigation_steps", [])

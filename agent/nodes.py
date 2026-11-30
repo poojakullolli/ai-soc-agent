@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -129,7 +130,7 @@ TOOL_DEFINITIONS = [
             "description": (
                 "Cross-correlate all collected evidence to identify attack patterns, "
                 "MITRE ATT&CK techniques, reconstruct the attack chain, and produce a "
-                "risk assessment. Call this LAST, after all other tools have been used."
+                "risk assessment. Call this after evidence has been gathered from other tools."
             ),
             "parameters": {
                 "type": "object",
@@ -224,6 +225,35 @@ def _summarise_tool_results(tool_results: List[ToolResult]) -> str:
     return "\n".join(lines)
 
 
+def _extract_json_from_text(text: str) -> Dict[str, Any]:
+    """Robustly extract a JSON object from text, handling markdown fences and extra commentary."""
+    text = text.strip()
+    # 1. Direct JSON parse
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # 2. Extract code block (```json ... ``` or ``` ... ```)
+    code_block = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if code_block:
+        try:
+            return json.loads(code_block.group(1))
+        except json.JSONDecodeError:
+            pass
+
+    # 3. Extract outermost curly brackets
+    first_brace = text.find("{")
+    last_brace = text.rfind("}")
+    if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+        try:
+            return json.loads(text[first_brace:last_brace + 1])
+        except json.JSONDecodeError:
+            pass
+
+    return {}
+
+
 # ---------------------------------------------------------------------------
 # Node: analyze_alert
 # ---------------------------------------------------------------------------
@@ -237,8 +267,6 @@ def analyze_alert(state: AgentState) -> Dict[str, Any]:
     """
     logger.info("Node: analyze_alert — alert=%s...", state["alert_text"][:80])
 
-    llm = _get_llm()
-
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=build_initial_message(
@@ -247,12 +275,37 @@ def analyze_alert(state: AgentState) -> Dict[str, Any]:
         )),
     ]
 
-    response = llm.bind_tools(TOOL_DEFINITIONS).invoke(messages)
+    try:
+        llm = _get_llm()
+        response = llm.bind_tools(TOOL_DEFINITIONS).invoke(messages)
+    except Exception as exc:
+        logger.exception("analyze_alert failed to invoke LLM: %s", exc)
+        step: InvestigationStepRecord = {
+            "step_number": _next_step_number(state.get("investigation_steps", [])),
+            "action_type": "ERROR",
+            "description": f"Failed to analyze alert due to LLM error: {exc}",
+            "tool_name": None,
+            "tool_input": None,
+            "tool_output_summary": None,
+            "reasoning": str(exc),
+        }
+        return {
+            "messages": messages,
+            "investigation_steps": [*state.get("investigation_steps", []), step],
+            "tool_results": state.get("tool_results", []),
+            "iteration_count": 0,
+            "should_continue": False,
+            "error": str(exc),
+        }
 
+    has_tool_calls = bool(getattr(response, "tool_calls", None))
     step: InvestigationStepRecord = {
         "step_number": _next_step_number(state.get("investigation_steps", [])),
         "action_type": "LLM_REASONING",
-        "description": "Initial alert analysis — LLM parsed the alert and selected first investigation tools.",
+        "description": (
+            "Initial alert analysis — LLM parsed the alert and selected tools: "
+            + (", ".join([t["name"] for t in response.tool_calls]) if has_tool_calls else "no tools called.")
+        ),
         "tool_name": None,
         "tool_input": None,
         "tool_output_summary": None,
@@ -264,7 +317,7 @@ def analyze_alert(state: AgentState) -> Dict[str, Any]:
         "investigation_steps": [*state.get("investigation_steps", []), step],
         "tool_results": state.get("tool_results", []),
         "iteration_count": 0,
-        "should_continue": True,
+        "should_continue": has_tool_calls,
     }
 
 
@@ -277,9 +330,9 @@ def execute_tools(state: AgentState) -> Dict[str, Any]:
     Node 2 — Tool execution.
 
     Reads the tool calls requested by the LLM from the last AIMessage,
-    executes each one, and appends results to state.
+    executes each one safely, and appends results to state.
     """
-    messages = list(state["messages"])
+    messages = list(state.get("messages", []))
     last_ai_msg = None
     for msg in reversed(messages):
         if isinstance(msg, AIMessage) and msg.tool_calls:
@@ -295,7 +348,7 @@ def execute_tools(state: AgentState) -> Dict[str, Any]:
 
     new_tool_results: List[ToolResult] = []
     new_steps: List[InvestigationStepRecord] = []
-    new_messages = []
+    new_messages: List[ToolMessage] = []
 
     for tool_call in last_ai_msg.tool_calls:
         tool_name: str = tool_call["name"]
@@ -316,7 +369,7 @@ def execute_tools(state: AgentState) -> Dict[str, Any]:
         }
         new_tool_results.append(tool_result)
 
-        # Feed result back as a ToolMessage (required for multi-turn tool calling)
+        # Feed result back as a ToolMessage (standard multi-turn tool calling)
         tool_msg_content = build_tool_result_message(tool_name, result)
         new_messages.append(
             ToolMessage(
@@ -359,21 +412,35 @@ def observe_and_reason(state: AgentState) -> Dict[str, Any]:
     - Should we call more tools? → returns tool_calls → loop back to execute_tools
     - Is investigation complete? → returns no tool_calls → route to generate_report
     """
-    logger.info(
-        "Node: observe_and_reason — iteration=%d", state.get("iteration_count", 0)
-    )
-
-    llm = _get_llm()
     iteration = state.get("iteration_count", 0)
-    evidence_summary = _summarise_tool_results(state.get("tool_results", []))
+    logger.info("Node: observe_and_reason — iteration=%d", iteration)
 
-    # Append the continuation prompt
+    evidence_summary = _summarise_tool_results(state.get("tool_results", []))
     continuation_msg = HumanMessage(
         content=build_continue_message(iteration, evidence_summary)
     )
-    messages = [*state["messages"], continuation_msg]
+    prompt_messages = [*state.get("messages", []), continuation_msg]
 
-    response = llm.bind_tools(TOOL_DEFINITIONS).invoke(messages)
+    try:
+        llm = _get_llm()
+        response = llm.bind_tools(TOOL_DEFINITIONS).invoke(prompt_messages)
+    except Exception as exc:
+        logger.exception("observe_and_reason failed to invoke LLM: %s", exc)
+        step: InvestigationStepRecord = {
+            "step_number": _next_step_number(state.get("investigation_steps", [])),
+            "action_type": "ERROR",
+            "description": f"Observation reasoning interrupted due to LLM error: {exc}",
+            "tool_name": None,
+            "tool_input": None,
+            "tool_output_summary": None,
+            "reasoning": str(exc),
+        }
+        return {
+            "messages": [continuation_msg],
+            "investigation_steps": [*state.get("investigation_steps", []), step],
+            "should_continue": False,
+            "error": str(exc),
+        }
 
     has_tool_calls = bool(getattr(response, "tool_calls", None))
 
@@ -382,7 +449,8 @@ def observe_and_reason(state: AgentState) -> Dict[str, Any]:
         "action_type": "DECISION",
         "description": (
             f"LLM reviewed evidence after iteration {iteration}. "
-            + ("Decided to call more tools." if has_tool_calls
+            + (f"Decided to call more tools: {', '.join([t['name'] for t in response.tool_calls])}."
+               if has_tool_calls
                else "Decided investigation is complete — proceeding to report generation.")
         ),
         "tool_name": None,
@@ -391,8 +459,9 @@ def observe_and_reason(state: AgentState) -> Dict[str, Any]:
         "reasoning": response.content if isinstance(response.content, str) else str(response.content),
     }
 
+    # Return only the new messages to avoid duplicating history in add_messages
     return {
-        "messages": [*messages, response],
+        "messages": [continuation_msg, response],
         "investigation_steps": [*state.get("investigation_steps", []), step],
         "should_continue": has_tool_calls,
     }
@@ -408,6 +477,7 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
 
     Asks the LLM to synthesise all evidence into the structured JSON report.
     Parses the JSON and builds the full InvestigationReport Pydantic model.
+    Falls back gracefully if LLM error occurred.
     """
     logger.info("Node: generate_report — building final report")
 
@@ -426,28 +496,27 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
         RiskLevel,
     )
 
-    llm = _get_llm()
     evidence_summary = _summarise_tool_results(state.get("tool_results", []))
-
     report_prompt = HumanMessage(content=build_report_prompt(evidence_summary))
-    messages = [*state["messages"], report_prompt]
+    prompt_messages = [*state.get("messages", []), report_prompt]
 
-    response = llm.invoke(messages)
-    raw_content = response.content if isinstance(response.content, str) else str(response.content)
-
-    # --- Parse LLM JSON output ------------------------------------------
+    raw_content = ""
     report_dict: Dict[str, Any] = {}
-    try:
-        # Strip markdown fences if the LLM added them
-        clean = raw_content.strip()
-        if clean.startswith("```"):
-            clean = "\n".join(clean.split("\n")[1:])
-        if clean.endswith("```"):
-            clean = "\n".join(clean.split("\n")[:-1])
-        report_dict = json.loads(clean.strip())
-    except json.JSONDecodeError as exc:
-        logger.warning("Failed to parse LLM report JSON: %s", exc)
-        report_dict = {}
+    llm_error: Optional[str] = state.get("error")
+
+    # If no prior unrecoverable error, invoke LLM for final report
+    if not llm_error:
+        try:
+            llm = _get_llm()
+            response = llm.invoke(prompt_messages)
+            raw_content = response.content if isinstance(response.content, str) else str(response.content)
+            report_dict = _extract_json_from_text(raw_content)
+        except Exception as exc:
+            logger.exception("generate_report LLM invocation failed: %s", exc)
+            llm_error = str(exc)
+            response = AIMessage(content=f"Report generation error: {exc}")
+    else:
+        response = AIMessage(content=f"Report generated from collected evidence (LLM error: {llm_error})")
 
     # --- Build EvidenceItems from tool results ---------------------------
     evidence_items: List[EvidenceItem] = []
@@ -483,7 +552,7 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
             reasoning=s.get("reasoning"),
         ))
 
-    # --- Parse findings from LLM output ---------------------------------
+    # --- Parse findings from LLM output or derive from tool results -----
     findings: List[Finding] = []
     for f in report_dict.get("findings", []):
         try:
@@ -497,6 +566,18 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
         except Exception:
             pass
 
+    # If LLM didn't return findings or failed, populate from tool findings
+    if not findings:
+        for tr in state.get("tool_results", []):
+            for f_text in tr["tool_output"].get("findings", []):
+                findings.append(Finding(
+                    title=f_text[:60],
+                    description=f_text,
+                    severity=AlertSeverity.MEDIUM,
+                    is_confirmed=tr["success"],
+                    supporting_evidence=[tr["tool_name"]],
+                ))
+
     # --- Parse recommended actions ---------------------------------------
     recommended_actions: List[RecommendedAction] = []
     for a in report_dict.get("recommended_actions", []):
@@ -509,6 +590,14 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
             ))
         except Exception:
             pass
+
+    if not recommended_actions:
+        recommended_actions.append(RecommendedAction(
+            priority="SHORT_TERM",
+            action="Conduct manual SOC analyst review of identified IoCs and log trails.",
+            rationale="Automated read-only investigation concluded; manual review required for remediation.",
+            responsible_team="SOC Operations",
+        ))
 
     # --- Severity / risk / confidence parsing ---------------------------
     def _safe_severity(v: str) -> AlertSeverity:
@@ -535,70 +624,69 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
     except (TypeError, ValueError):
         risk_score = 50
 
+    # Data limitations
+    limitations = report_dict.get("data_limitations", [])
+    if llm_error:
+        limitations.append(f"LLM processing limitation: {llm_error}")
+    if not limitations:
+        limitations.append("Threat intelligence was gathered from simulated databases.")
+
     # --- Assemble final Pydantic report ---------------------------------
-    try:
-        report = InvestigationReport(
-            report_id=f"RPT-{uuid.uuid4().hex[:8].upper()}",
-            agent_version="1.0.0",
-            model_used=config.OPENAI_MODEL,
-            total_iterations=state.get("iteration_count", 0),
-            alert_summary=report_dict.get(
-                "alert_summary",
-                f"Investigation of alert: {state['alert_text'][:200]}"
+    report = InvestigationReport(
+        report_id=f"RPT-{uuid.uuid4().hex[:8].upper()}",
+        agent_version="1.0.0",
+        model_used=config.OPENAI_MODEL,
+        total_iterations=state.get("iteration_count", 0),
+        alert_summary=report_dict.get(
+            "alert_summary",
+            f"Autonomous investigation of alert: '{state['alert_text'][:120]}'. "
+            f"Collected {len(evidence_items)} evidence item(s) across {state.get('iteration_count', 0)} tool cycle(s)."
+        ),
+        alert_details=AlertDetails(
+            raw_alert=state["alert_text"],
+            severity=_safe_severity(
+                report_dict.get("severity", state.get("alert_severity", "UNKNOWN"))
             ),
-            alert_details=AlertDetails(
-                raw_alert=state["alert_text"],
-                severity=_safe_severity(
-                    report_dict.get("severity", state.get("alert_severity", "UNKNOWN"))
-                ),
-                alert_type=report_dict.get("alert_type"),
-                source_ip=report_dict.get("source_ip"),
-                target_ip=report_dict.get("target_ip"),
-                domain=report_dict.get("domain"),
-                username=report_dict.get("username"),
-                additional_iocs=report_dict.get("additional_iocs", []),
+            alert_type=report_dict.get("alert_type", "Security Alert"),
+            source_ip=report_dict.get("source_ip"),
+            target_ip=report_dict.get("target_ip"),
+            domain=report_dict.get("domain"),
+            username=report_dict.get("username"),
+            additional_iocs=report_dict.get("additional_iocs", []),
+        ),
+        evidence_collected=evidence_items,
+        investigation_steps=inv_steps,
+        findings=findings,
+        risk_assessment=RiskAssessment(
+            overall_risk_level=_safe_risk(report_dict.get("overall_risk_level", "MEDIUM")),
+            risk_score=risk_score,
+            attack_vector=report_dict.get("attack_vector", "External Network / Host Activity"),
+            affected_assets=report_dict.get("affected_assets", []),
+            potential_impact=report_dict.get(
+                "potential_impact", "Potential security impact identified in gathered evidence."
             ),
-            evidence_collected=evidence_items,
-            investigation_steps=inv_steps,
-            findings=findings,
-            risk_assessment=RiskAssessment(
-                overall_risk_level=_safe_risk(report_dict.get("overall_risk_level", "MEDIUM")),
-                risk_score=risk_score,
-                attack_vector=report_dict.get("attack_vector"),
-                affected_assets=report_dict.get("affected_assets", []),
-                potential_impact=report_dict.get(
-                    "potential_impact", "Potential security impact — see findings."
-                ),
-                threat_actor_assessment=report_dict.get("threat_actor_assessment"),
+            threat_actor_assessment=report_dict.get("threat_actor_assessment"),
+        ),
+        confidence_and_limitations=ConfidenceAndLimitations(
+            overall_confidence=_safe_confidence(
+                report_dict.get("overall_confidence", "MEDIUM" if not llm_error else "LOW")
             ),
-            confidence_and_limitations=ConfidenceAndLimitations(
-                overall_confidence=_safe_confidence(
-                    report_dict.get("overall_confidence", "MEDIUM")
-                ),
-                confidence_rationale=report_dict.get(
-                    "confidence_rationale", "Based on simulated threat intelligence data."
-                ),
-                data_limitations=report_dict.get("data_limitations", []),
-                assumptions_made=report_dict.get("assumptions_made", []),
-                recommended_additional_data=report_dict.get("recommended_additional_data", []),
+            confidence_rationale=report_dict.get(
+                "confidence_rationale",
+                "Assessed based on tool findings and correlation." if not llm_error else "Report synthesized from evidence after LLM error."
             ),
-            recommended_actions=recommended_actions,
-            final_analyst_summary=report_dict.get(
-                "final_analyst_summary",
-                "Investigation complete. See findings and recommendations above."
-            ),
-        )
+            data_limitations=limitations,
+            assumptions_made=report_dict.get("assumptions_made", ["Simulated IOC reputation reflects actual threat state."]),
+            recommended_additional_data=report_dict.get("recommended_additional_data", ["Endpoint detection and response (EDR) telemetry."]),
+        ),
+        recommended_actions=recommended_actions,
+        final_analyst_summary=report_dict.get(
+            "final_analyst_summary",
+            "Autonomous investigation concluded. All gathered evidence and findings are summarized above."
+        ),
+    )
 
-        final_json = report.model_dump_json(indent=2)
-
-    except Exception as exc:
-        logger.exception("Failed to build InvestigationReport model")
-        final_json = json.dumps({
-            "error": f"Report generation failed: {exc}",
-            "raw_llm_output": raw_content[:2000],
-            "evidence_summary": evidence_summary,
-        }, indent=2)
-        report_dict = {"error": str(exc)}
+    final_json = report.model_dump_json(indent=2)
 
     step: InvestigationStepRecord = {
         "step_number": _next_step_number(state.get("investigation_steps", [])),
@@ -611,9 +699,9 @@ def generate_report(state: AgentState) -> Dict[str, Any]:
     }
 
     return {
-        "messages": [*messages, response],
+        "messages": [report_prompt, response],
         "investigation_steps": [*state.get("investigation_steps", []), step],
-        "report_data": report_dict,
+        "report_data": report.model_dump(),
         "final_report_json": final_json,
         "should_continue": False,
     }

@@ -59,11 +59,17 @@ def _route_after_observe(
     Routes to execute_tools if:
     - The LLM requested more tool calls (should_continue=True)
     - AND we haven't hit the max iteration limit
+    - AND no unrecoverable error has occurred
 
     Routes to generate_report if:
     - The LLM decided investigation is complete (should_continue=False)
     - OR we've hit the max iteration safety limit
+    - OR an unrecoverable error occurred
     """
+    if state.get("error"):
+        logger.warning("Error detected in state (%s) — routing to generate_report.", state["error"])
+        return "generate_report"
+
     iteration = state.get("iteration_count", 0)
     should_continue = state.get("should_continue", False)
 
@@ -86,9 +92,12 @@ def _route_after_analyze(
 ) -> Literal["execute_tools", "generate_report"]:
     """
     After the initial analysis, route to execute_tools if the LLM
-    requested tool calls, otherwise skip straight to generate_report
-    (this handles the edge case where the LLM decides no tools are needed).
+    requested tool calls, otherwise skip straight to generate_report.
     """
+    if state.get("error"):
+        logger.warning("Error in analyze_alert — routing to generate_report.")
+        return "generate_report"
+
     from langchain_core.messages import AIMessage
 
     messages = state.get("messages", [])

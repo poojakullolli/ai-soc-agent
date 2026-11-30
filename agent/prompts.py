@@ -120,10 +120,9 @@ def build_continue_message(iteration: int, evidence_so_far: str) -> str:
 Evidence collected so far:
 {evidence_so_far}
 
-Review the evidence above. Decide:
-- If you need more information: call another tool
-- If you have enough evidence (all IoCs investigated, security_evidence run): 
-  call analyze_security_evidence to synthesise findings, then generate the final JSON report
+Review the evidence above and decide your next action:
+- If more investigation is required (unresolved IoCs, additional logs to check, or running correlation): call the next appropriate tool(s).
+- If your investigation is complete and you have gathered sufficient evidence to draw definitive conclusions: do NOT call any tools; provide your analytical reasoning explaining why the investigation is complete.
 
 What is your next step?
 """
