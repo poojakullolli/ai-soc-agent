@@ -7,11 +7,11 @@ maps to one of the nine required report sections.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +89,7 @@ class EvidenceItem(BaseModel):
         "SIMULATED_DATA",
         description="Tag indicating data provenance: SIMULATED_DATA | REAL_DATA | LLM_INFERENCE.",
     )
-    collected_at: datetime = Field(default_factory=datetime.utcnow)
+    collected_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class InvestigationStep(BaseModel):
@@ -180,7 +180,7 @@ class InvestigationReport(BaseModel):
 
     # Metadata
     report_id: str = Field(..., description="Unique identifier for this report.")
-    generated_at: datetime = Field(default_factory=datetime.utcnow)
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     agent_version: str = Field("1.0.0")
     model_used: str = Field(..., description="LLM model used for investigation.")
     total_iterations: int = Field(..., description="Number of tool-calling iterations performed.")
@@ -215,5 +215,4 @@ class InvestigationReport(BaseModel):
         description="Narrative closing statement from the agent summarising the investigation.",
     )
 
-    class Config:
-        json_encoders = {datetime: lambda v: v.isoformat()}
+    model_config = ConfigDict(arbitrary_types_allowed=True)
